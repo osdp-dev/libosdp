@@ -892,22 +892,6 @@ int osdp_phy_decode_packet(struct osdp_pd *pd, uint8_t **pkt_start)
 			pd->nak_code = OSDP_PD_NAK_SC_COND;
 			return OSDP_ERR_PKT_NACK;
 		}
-		if (pkt->data[1] == SCS_11 || pkt->data[1] == SCS_13) {
-			/**
-			 * CP signals PD to use SCBKD by setting SCB data byte
-			 * to 0. But since SCBK-D is insecure access, it's
-			 * usage is limited to install mode (a provisioning time
-			 * mode) only.
-			 */
-			if (is_install_mode(pd) && pkt->data[2] == 0) {
-				SET_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
-			}
-			/* Asked for, whether or not install mode honours it;
-			 * either way this handshake is no real-key attempt. */
-			if (pkt->data[1] == SCS_11 && pkt->data[2] == 0) {
-				SET_FLAG(pd, PD_FLAG_PKT_ASKS_SCBKD);
-			}
-		}
 		data = pkt->data + pkt->data[0];
 		len -= pkt->data[0]; /* consume security block */
 		/* A handshake SCS type carries no MAC; in an active session it
@@ -921,6 +905,15 @@ int osdp_phy_decode_packet(struct osdp_pd *pd, uint8_t **pkt_start)
 			pd->reply_id = REPLY_NAK;
 			pd->nak_code = OSDP_PD_NAK_SC_COND;
 			return OSDP_ERR_PKT_NACK;
+		}
+		/* SB data 0 on a CHLNG asks for SCBK-D. Only the request is
+		 * noted here; the CHLNG handler decides the key once it has
+		 * accepted the command. The SCS_13 byte selects nothing: the
+		 * session keys are derived by then. */
+		if (is_pd_mode(pd) && pkt->data[1] == SCS_11 &&
+		    data[0] == CMD_CHLNG && pkt->data[0] >= 3 &&
+		    pkt->data[2] == 0) {
+			SET_FLAG(pd, PD_FLAG_PKT_ASKS_SCBKD);
 		}
 	} else {
 		if (is_cp_mode(pd)) {

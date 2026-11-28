@@ -1436,6 +1436,14 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 		pd_sc_deactivate(pd);
 		osdp_sc_setup(pd);
 		memcpy(pd->sc.cp_random, buf + pos, 8);
+		/* Each CHLNG picks its sequence's key afresh. Left over from
+		 * an earlier SCBK-D CHLNG, SCBK-D would answer a real-key
+		 * CHLNG on the published key. */
+		CLEAR_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
+		if (ISSET_FLAG(pd, PD_FLAG_PKT_ASKS_SCBKD) &&
+		    is_install_mode(pd)) {
+			SET_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
+		}
 		/* A CHLNG for SCBK-D is answered on SCBK-D in install mode and
 		 * on the main key otherwise; neither is the staged key's
 		 * attempt, so neither uses it up nor fails it. */

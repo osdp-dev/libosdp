@@ -506,6 +506,126 @@ static bool install_mode_keyed_pd_answers_real_key_chlng(void)
 			      REPLY_CCRYPT, 0);
 }
 
+/*
+ * Send a CHLNG with key selector `sel` and report the SCS_12 data byte, and
+ * whether the PD's cryptogram verifies under `scbk` (NULL for SCBK-D).
+ */
+static bool chlng_answered_on(struct osdp *ctx, uint8_t seq, uint8_t sel,
+			      const uint8_t *scbk, uint8_t want_sb_data)
+{
+	const uint8_t sb[] = { 3, SCS_11, sel };
+	const uint8_t rnd_a[8] = { seq, 2, 3, 4, 5, 6, 7, 8 };
+	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
+	struct osdp_pd model;
+	uint8_t pkt[SCP_BUF_MAX];
+	int len, off;
+	bool ok;
+
+	len = scp_build_cmd(seq, sb, sizeof(sb), CMD_CHLNG, rnd_a,
+			    sizeof(rnd_a), pkt);
+	scp_exchange(ctx, pkt, len);
+	if (scp_reply_byte(pd, 0) != REPLY_CCRYPT) {
+		return false;
+	}
+	/* REPLY_CCRYPT data: cUID[8] RND.B[8] cryptogram[16] */
+	off = scp_reply_off(pd);
+
+	memset(&model, 0, sizeof(model));
+	osdp_sc_setup(&model);
+	if (scbk) {
+		memcpy(model.sc.scbk, scbk, 16);
+	} else {
+		SET_FLAG(&model, PD_FLAG_SC_USE_SCBKD);
+	}
+	memcpy(model.sc.cp_random, rnd_a, 8);
+	memcpy(model.sc.pd_random, scp_tx + off + 1 + 8, 8);
+	osdp_compute_session_keys(&model);
+	osdp_compute_pd_cryptogram(&model);
+	ok = scp_tx[off - 1] == want_sb_data &&
+	     memcmp(model.sc.pd_cryptogram, scp_tx + off + 1 + 16, 16) == 0;
+	osdp_sc_teardown(&model);
+	return ok;
+}
+
+/*
+ * An install-mode PD answers an SCBK-D CHLNG on SCBK-D, but that choice
+ * belongs to that one sequence. A later CHLNG for the real key must be
+ * answered on the real key, or anyone on the bus could pin the PD to the
+ * published key with a single frame.
+ */
+static bool scbkd_choice_does_not_outlive_its_chlng(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_INSTALL_MODE);
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	SET_FLAG(osdp_to_pd(ctx, 0), PD_FLAG_SKIP_SEQ_CHECK);
+	ok = chlng_answered_on(ctx, 0, 0, NULL, 0) &&
+	     chlng_answered_on(ctx, 1, 1, scp_scbk, 1) &&
+	     chlng_answered_on(ctx, 2, 0, NULL, 0);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/*
+ * The SCS_13 data byte selects no key: the session keys were derived from
+ * the CHLNG. A zero there must not move a real-key sequence onto SCBK-D,
+ * where a following KEYSET would take the install-mode path.
+ */
+static bool scrypt_selector_does_not_switch_key(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_INSTALL_MODE);
+	const uint8_t sb[] = { 3, SCS_13, 0 };
+	const uint8_t crypt[16] = { 0 };
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd *pd;
+	int len;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	SET_FLAG(pd, PD_FLAG_SKIP_SEQ_CHECK);
+	ok = chlng_answered_on(ctx, 0, 1, scp_scbk, 1);
+	len = scp_build_cmd(1, sb, sizeof(sb), CMD_SCRYPT, crypt, sizeof(crypt),
+			    pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && !sc_use_scbkd(pd);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/*
+ * The key is decided only once a CHLNG is accepted. One the PD refuses, here
+ * for a short RND.A, must leave the current sequence's key as it was.
+ */
+static bool refused_chlng_leaves_key_choice(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_INSTALL_MODE);
+	const uint8_t sb[] = { 3, SCS_11, 1 };
+	const uint8_t short_rnd[7] = { 1, 2, 3, 4, 5, 6, 7 };
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd *pd;
+	int len;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	SET_FLAG(pd, PD_FLAG_SKIP_SEQ_CHECK);
+	ok = chlng_answered_on(ctx, 0, 0, NULL, 0);
+	len = scp_build_cmd(1, sb, sizeof(sb), CMD_CHLNG, short_rnd,
+			    sizeof(short_rnd), pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_reply_byte(pd, 0) == REPLY_NAK && sc_use_scbkd(pd);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
 /* Clearing the capability after setup is the documented way to turn SC off;
  * it has to disable the channel too, not just change what we advertise. */
 static bool set_capabilities_can_disable_sc(void)
@@ -790,6 +910,12 @@ void run_sc_policy_tests(struct test *t)
 		  install_mode_keyless_pd_refuses_any_scrypt());
 	TEST_CASE(t, "install_mode_keyed_pd_answers_real_key_chlng",
 		  install_mode_keyed_pd_answers_real_key_chlng());
+	TEST_CASE(t, "scbkd_choice_does_not_outlive_its_chlng",
+		  scbkd_choice_does_not_outlive_its_chlng());
+	TEST_CASE(t, "scrypt_selector_does_not_switch_key",
+		  scrypt_selector_does_not_switch_key());
+	TEST_CASE(t, "refused_chlng_leaves_key_choice",
+		  refused_chlng_leaves_key_choice());
 	TEST_CASE(t, "set_capabilities_can_disable_sc",
 		  set_capabilities_can_disable_sc());
 	TEST_CASE(t, "set_capabilities_is_refused_after_refresh",
