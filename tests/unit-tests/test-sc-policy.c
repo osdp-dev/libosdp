@@ -386,14 +386,16 @@ static bool install_mode_pd_answers_chlng(void)
 static const uint8_t keyless_rnd_a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 /*
- * Run a real-key CHLNG against a keyless install-mode PD. On a CCRYPT, fill
- * zero_cp with the handshake a CP holding the all-zero key would compute
- * from that reply, and copy out the cryptogram the PD actually sent.
+ * Run a real-key CHLNG against an install-mode PD set up with `scbk`, which
+ * is NULL or a key setup drops as unusable. On a CCRYPT, fill zero_cp with
+ * the handshake a CP holding the all-zero key would compute from that reply,
+ * and copy out the cryptogram the PD actually sent.
  */
-static struct osdp *keyless_real_key_chlng(struct osdp_pd *zero_cp,
+static struct osdp *keyless_real_key_chlng(const uint8_t *scbk,
+					   struct osdp_pd *zero_cp,
 					   uint8_t *pd_cryptogram)
 {
-	struct osdp *ctx = scp_pd_setup(NULL, OSDP_FLAG_INSTALL_MODE);
+	struct osdp *ctx = scp_pd_setup(scbk, OSDP_FLAG_INSTALL_MODE);
 	const uint8_t sb[] = { 3, SCS_11, 1 };
 	struct osdp_pd *pd;
 	uint8_t pkt[SCP_BUF_MAX];
@@ -448,7 +450,8 @@ static bool install_mode_keyless_pd_answers_on_no_key(void)
 {
 	struct osdp_pd zero_cp;
 	uint8_t pd_cryptogram[16];
-	struct osdp *ctx = keyless_real_key_chlng(&zero_cp, pd_cryptogram);
+	struct osdp *ctx =
+		keyless_real_key_chlng(NULL, &zero_cp, pd_cryptogram);
 	bool ok;
 
 	if (!ctx) {
@@ -464,7 +467,8 @@ static bool install_mode_keyless_pd_refuses_zero_key_scrypt(void)
 {
 	struct osdp_pd zero_cp;
 	uint8_t pd_cryptogram[16];
-	struct osdp *ctx = keyless_real_key_chlng(&zero_cp, pd_cryptogram);
+	struct osdp *ctx =
+		keyless_real_key_chlng(NULL, &zero_cp, pd_cryptogram);
 	bool ok;
 
 	if (!ctx) {
@@ -485,7 +489,8 @@ static bool install_mode_keyless_pd_refuses_any_scrypt(void)
 {
 	struct osdp_pd zero_cp;
 	uint8_t pd_cryptogram[16];
-	struct osdp *ctx = keyless_real_key_chlng(&zero_cp, pd_cryptogram);
+	struct osdp *ctx =
+		keyless_real_key_chlng(NULL, &zero_cp, pd_cryptogram);
 	struct osdp_pd *pd;
 	bool ok;
 
@@ -498,6 +503,49 @@ static bool install_mode_keyless_pd_refuses_any_scrypt(void)
 	osdp_sc_teardown(&zero_cp);
 	osdp_pd_teardown((osdp_t *)ctx);
 	return ok;
+}
+
+/*
+ * Setup drops an all-zero or SCBK-D key as unusable, but its bytes may stay
+ * behind. A real-key CHLNG must still go to the throwaway key, never to
+ * those bytes, and no SCRYPT may complete it.
+ */
+static bool install_mode_dropped_key_pd_answers_on_no_key(const uint8_t *scbk)
+{
+	struct osdp_pd zero_cp;
+	uint8_t pd_cryptogram[16];
+	struct osdp *ctx =
+		keyless_real_key_chlng(scbk, &zero_cp, pd_cryptogram);
+	struct osdp_pd *pd;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = ISSET_FLAG(pd, PD_FLAG_SC_NO_KEY) &&
+	     memcmp(zero_cp.sc.pd_cryptogram, pd_cryptogram, 16) != 0;
+	osdp_compute_cp_cryptogram(pd);
+	ok = ok && keyless_scrypt_is_refused(ctx, pd->sc.cp_cryptogram);
+	osdp_sc_teardown(&zero_cp);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+static bool install_mode_zero_key_pd_answers_on_no_key(void)
+{
+	static const uint8_t zeros[16] = { 0 };
+
+	return install_mode_dropped_key_pd_answers_on_no_key(zeros);
+}
+
+static bool install_mode_scbk_d_key_pd_answers_on_no_key(void)
+{
+	static const uint8_t scbk_d[16] = { 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+					    0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B,
+					    0x3C, 0x3D, 0x3E, 0x3F };
+
+	return install_mode_dropped_key_pd_answers_on_no_key(scbk_d);
 }
 
 static bool install_mode_keyed_pd_answers_real_key_chlng(void)
@@ -908,6 +956,10 @@ void run_sc_policy_tests(struct test *t)
 		  install_mode_keyless_pd_refuses_zero_key_scrypt());
 	TEST_CASE(t, "install_mode_keyless_pd_refuses_any_scrypt",
 		  install_mode_keyless_pd_refuses_any_scrypt());
+	TEST_CASE(t, "install_mode_zero_key_pd_answers_on_no_key",
+		  install_mode_zero_key_pd_answers_on_no_key());
+	TEST_CASE(t, "install_mode_scbk_d_key_pd_answers_on_no_key",
+		  install_mode_scbk_d_key_pd_answers_on_no_key());
 	TEST_CASE(t, "install_mode_keyed_pd_answers_real_key_chlng",
 		  install_mode_keyed_pd_answers_real_key_chlng());
 	TEST_CASE(t, "scbkd_choice_does_not_outlive_its_chlng",
