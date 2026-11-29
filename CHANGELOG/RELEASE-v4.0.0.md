@@ -1,5 +1,5 @@
 ---
-release_date: 2026-07-22
+release_date: 2026-11-29
 release_version: v4.0.0
 ---
 

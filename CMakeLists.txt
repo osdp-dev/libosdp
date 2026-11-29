@@ -31,7 +31,7 @@ project(libosdp VERSION 4.0.0)
 # empty once published. Kept separate from the numeric project() version (which
 # SOVERSION/CPack/pkg-config derive from) — it only decorates the human-visible
 # version string composed in cmake/GitInfo.cmake. Owned by scripts/make_release.py.
-set(LIBOSDP_PRERELEASE "dev")
+set(LIBOSDP_PRERELEASE "")
 
 set(PROJECT_AUTHOR       "Siddharth Chandrasekaran")
 set(PROJECT_AUTHOR_EMAIL "sidcha@osdp.dev")
