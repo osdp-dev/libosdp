@@ -3138,30 +3138,28 @@ void osdp_cp_teardown(osdp_t *ctx)
 		if (is_capture_enabled(pd)) {
 			osdp_packet_capture_finish(pd);
 		}
-		osdp_fill_zeros(&pd->sc, sizeof(struct osdp_secure_channel));
-		osdp_fill_zeros(pd->staged_scbk, sizeof(pd->staged_scbk));
-		osdp_fill_zeros(pd->staged_rnd_a, sizeof(pd->staged_rnd_a));
-
-#ifndef OPT_OSDP_STATIC
-		osdp_free(pd->file);
-		osdp_free(pd->piv);
-		osdp_free(pd->bio);
+		osdp_release_wiped(pd->file, sizeof(struct osdp_file));
+		osdp_release_wiped(pd->piv, sizeof(struct osdp_piv));
+		osdp_release_wiped(pd->bio, sizeof(struct osdp_bio));
 #ifdef OPT_OSDP_RX_ZERO_COPY
-		osdp_free(pd->rx_pkt);
+		osdp_release_wiped(pd->rx_pkt, sizeof(struct osdp_rx_pkt));
 #else
-		osdp_free(pd->rx_rb);
+		osdp_release_wiped(pd->rx_rb, sizeof(struct osdp_rb));
 #endif
-#endif /* OPT_OSDP_STATIC */
 	}
 
 	if (cp_ctx->channel.close) {
 		cp_ctx->channel.close(cp_ctx->channel.data);
 	}
 
+	/* One PD at a time: the whole array can outgrow a 16-bit int. */
+	for (i = 0; i < cp_ctx->_num_pd; i++) {
+		osdp_fill_zeros(osdp_to_pd(cp_ctx, i), sizeof(struct osdp_pd));
+	}
 #ifndef OPT_OSDP_STATIC
 	osdp_free(cp_ctx->pd);
-	osdp_free(cp_ctx);
 #endif
+	osdp_release_wiped(cp_ctx, sizeof(struct osdp));
 }
 
 void osdp_cp_refresh(osdp_t *ctx)

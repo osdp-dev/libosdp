@@ -2384,35 +2384,23 @@ void osdp_pd_teardown(osdp_t *ctx)
 		osdp_packet_capture_finish(pd);
 	}
 
-	osdp_fill_zeros(&pd->sc, sizeof(struct osdp_secure_channel));
-	/* A keyset that was decoded but whose ack never made it to the wire
-	 * leaves the new SCBK parked here. It shares storage with nak_code and
-	 * comset_pending, so wiping the key wipes the whole union. */
-	osdp_fill_zeros(pd->keyset_pending, sizeof(pd->keyset_pending));
-	osdp_fill_zeros(pd->staged_scbk, sizeof(pd->staged_scbk));
-	osdp_fill_zeros(pd->staged_rnd_a, sizeof(pd->staged_rnd_a));
-
 	if (pd_ctx->channel.close) {
 		pd_ctx->channel.close(pd_ctx->channel.data);
 	}
 
-#ifndef OPT_OSDP_STATIC
 #ifdef OPT_OSDP_RX_ZERO_COPY
-	{
-		osdp_free(pd->rx_pkt);
-	}
-#else /* OPT_OSDP_RX_ZERO_COPY */
-	{
-		osdp_free(pd->rx_rb);
-	}
-#endif /* OPT_OSDP_RX_ZERO_COPY */
-	osdp_free(pd->file);
-	osdp_free(pd->piv);
-	osdp_free(pd->bio);
-	osdp_free(pd_ctx->rx_buf);
-	osdp_free(pd);
-	osdp_free(ctx);
+	osdp_release_wiped(pd->rx_pkt, sizeof(struct osdp_rx_pkt));
+#else
+	osdp_release_wiped(pd->rx_rb, sizeof(struct osdp_rb));
 #endif
+	osdp_release_wiped(pd->file, sizeof(struct osdp_file));
+	osdp_release_wiped(pd->piv, sizeof(struct osdp_piv));
+	osdp_release_wiped(pd->bio, sizeof(struct osdp_bio));
+	osdp_release_wiped(pd_ctx->rx_buf, OSDP_PACKET_BUF_SIZE);
+	/* The SCBK, the session keys, a staged key and a KEYSET whose ACK
+	 * never went out all live in here. */
+	osdp_release_wiped(pd, sizeof(struct osdp_pd));
+	osdp_release_wiped(pd_ctx, sizeof(struct osdp));
 }
 
 void osdp_pd_refresh(osdp_t *ctx)

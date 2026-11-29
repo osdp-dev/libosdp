@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -941,6 +942,25 @@ void osdp_decrypt(uint8_t *key, uint8_t *iv, uint8_t *data, int len);
 void osdp_fill_random(uint8_t *buf, int len);
 void osdp_fill_zeros(void *buf, int len);
 void osdp_crypt_teardown();
+
+/*
+ * Give back a block a context owned, wiped first: a PD's rx_buf keeps the
+ * last command it decrypted, KEYSET included, and every struct osdp_pd holds
+ * an SCBK. A static build never frees the pool, so there the wipe is what
+ * keeps the key from outliving the context.
+ */
+static inline void osdp_release_wiped(void *ptr, size_t len)
+{
+	if (ptr == NULL) {
+		return;
+	}
+	/* osdp_fill_zeros() takes an int, which may be 16 bits. */
+	BUG_ON(len > INT_MAX);
+	osdp_fill_zeros(ptr, (int)len);
+#ifndef OPT_OSDP_STATIC
+	osdp_free(ptr);
+#endif
+}
 
 /* --- from osdp_sc.c --- */
 bool osdp_scbk_is_usable(const uint8_t *scbk);
