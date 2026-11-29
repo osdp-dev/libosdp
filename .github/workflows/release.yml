@@ -111,13 +111,66 @@ jobs:
           name: release-notes
           path: RELEASE.txt
 
-  ci:
+  # The registries' trusted-publisher bindings live outside this repo and
+  # name the workflow file and environment, so a rename or a missing
+  # variable only shows at upload time. Exchange the OIDC token for real
+  # before anything is built or released; the minted credentials are
+  # short-lived and thrown away.
+  check_pypi_publisher:
+    name: Check PyPI trusted publisher
     needs: preflight
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Exchange the OIDC token with PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          audience="$(curl -sSf --retry 3 https://pypi.org/_/oidc/audience | jq -r .audience)"
+          oidc="$(curl -sSf --retry 3 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience}" | jq -r .value)"
+          echo "::add-mask::${oidc}"
+          code="$(jq -n --arg t "${oidc}" '{token: $t}' |
+            curl -sS -o mint.json -w '%{http_code}' -X POST --data @- \
+              https://pypi.org/_/oidc/mint-token)"
+          if [[ "${code}" != 200 ]]; then
+            jq -r '.errors[]? | "::error::PyPI: \(.code): \(.description)"' mint.json
+            echo "::error::PyPI has no trusted publisher for ${GITHUB_REPOSITORY}, workflow release.yml, environment pypi"
+            exit 1
+          fi
+          rm -f mint.json
+
+  check_nuget_publisher:
+    name: Check NuGet trusted publisher
+    needs: preflight
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - name: Require the nuget.org account name
+        shell: bash
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          if [[ -z "${NUGET_USER}" ]]; then
+            echo "::error::Set the NUGET_USER variable (the nuget.org account owning the trusted publishing policy) on the nuget environment"
+            exit 1
+          fi
+      - name: Log in with Trusted Publishing
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+  ci:
+    needs: [preflight, check_pypi_publisher, check_nuget_publisher]
     uses: ./.github/workflows/reusable-ci.yml
 
   esp_idf_build:
     name: Build ESP-IDF component (${{ matrix.idf }}, ${{ matrix.target }})
-    needs: preflight
+    needs: [preflight, check_pypi_publisher, check_nuget_publisher]
     runs-on: ubuntu-latest
     container: espressif/idf:${{ matrix.idf }}
     strategy:
