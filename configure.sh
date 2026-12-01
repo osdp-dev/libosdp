@@ -191,16 +191,19 @@ if [[ "${CRYPTO}" == "auto" ]]; then
 	fi
 fi
 
+LIBOSDP_PC_REQUIRES_PRIVATE=""
 case "${CRYPTO}" in
 openssl)
 	echo "Crypto backend: OpenSSL"
 	LIBOSDP_SOURCES+=" src/crypto/openssl.c"
 	LDFLAGS+=" -lcrypto"
+	LIBOSDP_PC_REQUIRES_PRIVATE="openssl"
 	;;
 mbedtls)
 	echo "Crypto backend: MbedTLS"
 	LIBOSDP_SOURCES+=" src/crypto/mbedtls.c"
 	LDFLAGS+=" -lmbedcrypto -lmbedtls"
+	LIBOSDP_PC_REQUIRES_PRIVATE="mbedcrypto"
 	;;
 tinyaes)
 	echo "Crypto backend: TinyAES (bundled)"
@@ -267,7 +270,7 @@ sed -e "s|@CMAKE_INSTALL_PREFIX@|${PREFIX}|" \
     -e "s|@PROJECT_VERSION@|${PROJECT_VERSION}|" \
     -e "s|@LIB_TARGET@|osdp|" \
     -e "s|@LIBOSDP_PC_LIBDIR_REL@|lib|" \
-    -e "s|@LIBOSDP_PC_REQUIRES_PRIVATE@||" \
+    -e "s|@LIBOSDP_PC_REQUIRES_PRIVATE@|${LIBOSDP_PC_REQUIRES_PRIVATE}|" \
 	misc/libosdp.pc.in > ${BUILD_DIR}/libosdp.pc
 
 ## Generate osdp_config.h

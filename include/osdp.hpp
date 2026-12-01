@@ -7,7 +7,7 @@
 #ifndef LIBOSDP_OSDP_HPP_
 #define LIBOSDP_OSDP_HPP_
 
-#include <osdp.h>
+#include "osdp.h"
 
 /**
  * @file osdp.hpp
@@ -16,7 +16,7 @@
 
 namespace OSDP {
 
-class OSDP_EXPORT Common {
+class Common {
 public:
 	Common() : _ctx(nullptr) {}
 
@@ -77,7 +77,7 @@ public:
 	osdp_t *_ctx;
 };
 
-class OSDP_EXPORT ControlPanel : public Common {
+class ControlPanel : public Common {
 public:
 	ControlPanel() {}
 
@@ -194,7 +194,7 @@ public:
 	}
 };
 
-class OSDP_EXPORT PeripheralDevice : public Common {
+class PeripheralDevice : public Common {
 public:
 	PeripheralDevice() {}
 
