@@ -290,6 +290,150 @@ static bool test_busy_retry_reuses_sequence(void)
 	return true;
 }
 
+struct crc_hook_state {
+	uint8_t target_cmd;	/* wire command id whose reply to damage */
+	int damage_remaining;	/* replies left to send with a bad CRC */
+	bool reply_due;		/* the target command just went out */
+	int seq_log[16];	/* TX sequence number per target frame seen */
+	int seq_count;
+};
+
+/* Flip the CRC of the PD's reply to the target command, as line noise would. */
+static enum test_channel_hook_verdict crc_hook(void *arg, bool cp_to_pd,
+					       const uint8_t *frame, int len,
+					       uint8_t *out, int *out_len,
+					       int out_max)
+{
+	struct crc_hook_state *s = arg;
+	int base, data_off;
+	uint8_t ctrl;
+
+	base = (len > 0 && frame[0] == 0xff) ? 1 : 0;
+	if (len < base + 6)
+		return TEST_HOOK_PASS;
+	if (!cp_to_pd) {
+		if (!s->reply_due || s->damage_remaining == 0 || len > out_max)
+			return TEST_HOOK_PASS;
+		s->reply_due = false;
+		s->damage_remaining--;
+		memcpy(out, frame, len);
+		out[len - 1] ^= 0xff;
+		*out_len = len;
+		return TEST_HOOK_REPLACE;
+	}
+	ctrl = frame[base + 4];
+	data_off = base + 5;
+	if (ctrl & 0x08) /* security control block */
+		data_off += frame[base + 5];
+	if (data_off >= len || frame[data_off] != s->target_cmd)
+		return TEST_HOOK_PASS;
+	if (s->seq_count < (int)ARRAY_SIZEOF(s->seq_log))
+		s->seq_log[s->seq_count++] = ctrl & 0x03;
+	s->reply_due = true;
+	return TEST_HOOK_PASS;
+}
+
+/*
+ * A reply that fails its CRC was damaged on the way; the CP sends the command
+ * again with the same sequence number to have the PD repeat it (v2.2 section
+ * 7.1), and the link stays up.
+ */
+static bool test_crc_failure_retries_with_same_sequence(void)
+{
+	struct crc_hook_state s = {
+		.target_cmd = CMD_BUZ,
+		.damage_remaining = 1,
+	};
+	uint8_t status = 0;
+
+	printf(SUB_1 "bad reply CRC retries with the same sequence -- ");
+
+	forget_pd_command();
+	test_completion_reset(&g_ctx.completion);
+	test_set_channel_hook(crc_hook, &s);
+
+	if (submit_buzzer_command()) {
+		printf("failed to submit command!\n");
+		test_set_channel_hook(NULL, NULL);
+		return false;
+	}
+	if (!test_completion_wait(&g_ctx.completion, 1, 5)) {
+		printf("command never completed!\n");
+		test_set_channel_hook(NULL, NULL);
+		return false;
+	}
+	test_set_channel_hook(NULL, NULL);
+
+	if (test_completion_status(&g_ctx.completion) != OSDP_COMPLETION_OK) {
+		printf("command completed %d, not OK!\n",
+		       test_completion_status(&g_ctx.completion));
+		return false;
+	}
+	if (s.seq_count < 2) {
+		printf("expected a retry; saw %d transmission(s)!\n",
+		       s.seq_count);
+		return false;
+	}
+	if (s.seq_log[1] != s.seq_log[0]) {
+		printf("retry changed sequence number (%d -> %d)!\n",
+		       s.seq_log[0], s.seq_log[1]);
+		return false;
+	}
+	osdp_get_status_mask(g_ctx.cp_ctx, &status);
+	if (!(status & 1)) {
+		printf("PD went offline after a bad reply CRC!\n");
+		return false;
+	}
+
+	printf("success!\n");
+	return true;
+}
+
+/*
+ * Replies that keep failing their CRC are a broken link, not one damaged
+ * frame: once the retry budget is spent the command fails and the CP takes
+ * the PD offline.
+ */
+static bool test_crc_failures_past_the_retry_budget(void)
+{
+	struct crc_hook_state s = {
+		.target_cmd = CMD_BUZ,
+		.damage_remaining = 1000,
+	};
+	uint8_t status = 0xff;
+
+	printf(SUB_1 "bad reply CRCs past the retry budget -- ");
+
+	forget_pd_command();
+	test_completion_reset(&g_ctx.completion);
+	test_set_channel_hook(crc_hook, &s);
+
+	if (submit_buzzer_command()) {
+		printf("failed to submit command!\n");
+		test_set_channel_hook(NULL, NULL);
+		return false;
+	}
+	if (!test_completion_wait(&g_ctx.completion, 1, 10)) {
+		printf("command never completed!\n");
+		test_set_channel_hook(NULL, NULL);
+		return false;
+	}
+	test_set_channel_hook(NULL, NULL);
+
+	if (test_completion_status(&g_ctx.completion) == OSDP_COMPLETION_OK) {
+		printf("command completed OK on damaged replies!\n");
+		return false;
+	}
+	osdp_get_status_mask(g_ctx.cp_ctx, &status);
+	if (status & 1) {
+		printf("PD still online after the retry budget ran out!\n");
+		return false;
+	}
+
+	printf("success!\n");
+	return true;
+}
+
 /*
  * A PD that never stops being busy must cost the app one failed command,
  * not the link: after the retry budget runs out the command completes as
@@ -348,13 +492,16 @@ static bool test_busy_permanent_fails_command_softly(void)
 		return false;
 	}
 
-	/* The link must still carry the next command */
+	/* The link must still carry the next command. Its completion is
+	 * awaited too, so it cannot land in the test that runs next. */
+	test_completion_reset(&g_ctx.completion);
 	if (submit_buzzer_command()) {
 		printf("failed to submit follow-up command!\n");
 		return false;
 	}
-	if (!wait_for_pd_command(OSDP_CMD_BUZZER, 5)) {
-		printf("follow-up command never reached the PD!\n");
+	if (!wait_for_pd_command(OSDP_CMD_BUZZER, 5) ||
+	    !test_completion_wait(&g_ctx.completion, 1, 5)) {
+		printf("follow-up command never completed!\n");
 		return false;
 	}
 
@@ -522,6 +669,8 @@ void run_busy_tests(struct test *t)
 	TEST_CASE(t, "pd_app_busy_then_ack", test_pd_app_busy_then_ack());
 	TEST_CASE(t, "pd_app_busy_on_comset_done",
 		  test_pd_app_busy_on_comset_done());
+	TEST_CASE(t, "crc_failure_retries_with_same_sequence",
+		  test_crc_failure_retries_with_same_sequence());
 
 	/* The hook answers for the PD, so through the whole retry budget the
 	 * PD hears nothing; that is long enough for its SC session to lapse
@@ -535,6 +684,9 @@ void run_busy_tests(struct test *t)
 	}
 	TEST_CASE(t, "busy_permanent_fails_command_softly",
 		  test_busy_permanent_fails_command_softly());
+	/* Takes the PD offline, so it runs last */
+	TEST_CASE(t, "crc_failures_past_the_retry_budget",
+		  test_crc_failures_past_the_retry_budget());
 
 	busy_test_teardown();
 }

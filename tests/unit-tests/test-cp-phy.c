@@ -983,8 +983,8 @@ int test_phy_decode_packet_invalid_checksum(struct osdp *ctx)
 	printf(SUB_1 "Testing phy_decode_packet with invalid checksum -- ");
 	osdp_rb_push_buf(p->rx_rb, packet, sizeof(packet));
 	err = osdp_phy_check_packet(p);
-	if (err != OSDP_ERR_PKT_FMT) {
-		printf("failed! Expected format error\n");
+	if (err != OSDP_ERR_PKT_CRC) {
+		printf("failed! Expected integrity error\n");
 		return -1;
 	}
 	printf("success!\n");
@@ -1006,8 +1006,8 @@ int test_phy_decode_packet_invalid_crc(struct osdp *ctx)
 	printf(SUB_1 "Testing phy_decode_packet with invalid CRC -- ");
 	osdp_rb_push_buf(p->rx_rb, packet, sizeof(packet));
 	err = osdp_phy_check_packet(p);
-	if (err != OSDP_ERR_PKT_FMT) {
-		printf("failed! Expected format error\n");
+	if (err != OSDP_ERR_PKT_CRC) {
+		printf("failed! Expected integrity error\n");
 		return -1;
 	}
 	printf("success!\n");

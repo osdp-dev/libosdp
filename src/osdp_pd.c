@@ -2017,6 +2017,7 @@ static int pd_receive_and_process_command(struct osdp_pd *pd)
 		osdp_phy_state_reset(pd, false);
 		return OSDP_PD_ERR_IGNORE;
 	case OSDP_ERR_PKT_FMT:
+	case OSDP_ERR_PKT_CRC:
 		return OSDP_PD_ERR_GENERIC;
 	default:
 		return err; /* propagate other errors as-is */

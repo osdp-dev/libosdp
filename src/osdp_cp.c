@@ -1158,6 +1158,12 @@ static int cp_process_reply(struct osdp_pd *pd)
 		 * from a dead one; a BUSY never reaches the decoder. */
 		pd->reply_id = REPLY_BUSY;
 		return OSDP_CP_ERR_RETRY_CMD;
+	case OSDP_ERR_PKT_CRC:
+		/* Damaged on the wire: send the command again with the same
+		 * sequence number, and the PD repeats its reply (v2.2 section
+		 * 7.1). A PD whose replies keep failing runs out the retry
+		 * budget and goes offline as before. */
+		return OSDP_CP_ERR_RETRY_CMD;
 	case OSDP_ERR_PKT_NACK:
 		if (pd->nak_code == OSDP_PD_NAK_SEQ_NUM) {
 			LOG_WRN("NAK(SEQ_NUM); link out of sync; "

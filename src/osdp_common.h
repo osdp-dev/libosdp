@@ -687,6 +687,12 @@ enum osdp_pkt_errors_e {
 	 * SC/seq state advance.
 	 */
 	OSDP_ERR_PKT_WAIT_TX = -9,
+	/**
+	 * The packet arrived whole but its CRC or checksum does not match: it
+	 * was damaged on the wire. A CP sends the command again with the same
+	 * sequence number to have the PD repeat its reply (v2.2 section 7.1).
+	 */
+	OSDP_ERR_PKT_CRC = -10,
 };
 
 struct osdp_slab {

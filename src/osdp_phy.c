@@ -606,7 +606,7 @@ static int phy_check_packet(struct osdp_pd *pd, uint8_t *buf, int pkt_len)
 		if (comp != cur) {
 			LOG_ERR("Invalid crc 0x%04x/0x%04x", comp, cur);
 			osdp_metrics_report(pd, OSDP_METRIC_PACKET_CHECK_ERROR);
-			return OSDP_ERR_PKT_FMT;
+			return OSDP_ERR_PKT_CRC;
 		}
 	} else {
 		pkt_len -= 1; /* consume checksum */
@@ -615,7 +615,7 @@ static int phy_check_packet(struct osdp_pd *pd, uint8_t *buf, int pkt_len)
 		if (comp != cur) {
 			LOG_ERR("Invalid checksum %02x/%02x", comp, cur);
 			osdp_metrics_report(pd, OSDP_METRIC_PACKET_CHECK_ERROR);
-			return OSDP_ERR_PKT_FMT;
+			return OSDP_ERR_PKT_CRC;
 		}
 	}
 
