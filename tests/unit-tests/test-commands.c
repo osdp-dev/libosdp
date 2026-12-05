@@ -674,6 +674,74 @@ static bool test_output_reply_selection(struct test *t)
 	return result;
 }
 
+static struct osdp_cmd_comset g_comset_seen;
+
+static int test_comset_command_callback(void *arg, struct osdp_cmd *cmd)
+{
+	ARG_UNUSED(arg);
+	if (cmd->id == OSDP_CMD_COMSET) {
+		g_comset_seen = cmd->comset;
+	}
+	return 0;
+}
+
+static bool comset_check(struct osdp_pd *pd, uint8_t addr, uint32_t baud,
+			 const char *desc)
+{
+	if (pd->reply_id != REPLY_COM ||
+	    pd->comset_pending.address != addr ||
+	    pd->comset_pending.baud_rate != baud ||
+	    g_comset_seen.address != addr || g_comset_seen.baud_rate != baud) {
+		printf(SUB_2 "%s: expected COM %u @ %u, got %s(%02x) %u @ %u, "
+		       "app saw %u @ %u\n", desc, addr, baud,
+		       osdp_reply_name(pd->reply_id), pd->reply_id,
+		       pd->comset_pending.address,
+		       pd->comset_pending.baud_rate, g_comset_seen.address,
+		       g_comset_seen.baud_rate);
+		return false;
+	}
+	printf(SUB_2 "%s\n", desc);
+	return true;
+}
+
+/*
+ * A PD that cannot comply with an osdp_COMSET answers with the values it
+ * will use (v2.2 section 6.13): a speed outside the ones OSDP names keeps
+ * the PD on its current one, while the address still moves.
+ */
+static bool test_comset_keeps_an_unsupported_speed(struct test *t)
+{
+	/* osdp_COMSET: address 0x05, then the baud as a u32 LE */
+	uint8_t bad_speed[] = { 0x6E, 0x05, 0x3F, 0x42, 0x0F, 0x00 }; /* 999999 */
+	uint8_t good_speed[] = { 0x6E, 0x05, 0x00, 0x4B, 0x00, 0x00 }; /* 19200 */
+	osdp_t *cp = NULL, *pd_ctx = NULL;
+	struct osdp_pd *pd;
+	uint32_t current;
+	bool result = true;
+
+	printf(SUB_2 "testing osdp_COMSET with an unsupported speed\n");
+
+	if (test_setup_devices(t, &cp, &pd_ctx)) {
+		printf(SUB_2 "Failed to setup devices for osdp_COMSET tests\n");
+		return false;
+	}
+	pd = osdp_to_pd(pd_ctx, 0);
+	osdp_pd_set_command_callback(pd_ctx, test_comset_command_callback, NULL);
+	current = pd->baud_rate;
+
+	test_pd_decode_command(pd, bad_speed, sizeof(bad_speed));
+	result &= comset_check(pd, 0x05, current,
+			       "999999 baud: answered with the current speed");
+
+	test_pd_decode_command(pd, good_speed, sizeof(good_speed));
+	result &= comset_check(pd, 0x05, 19200,
+			       "19200 baud: answered with the new speed");
+
+	osdp_cp_teardown(cp);
+	osdp_pd_teardown(pd_ctx);
+	return result;
+}
+
 enum stat_answer {
 	STAT_ANSWER_EVENT, /* submit an LSTAT reply event */
 	STAT_ANSWER_IN_PLACE, /* fill in cmd->status */
@@ -1369,6 +1437,8 @@ void run_command_tests(struct test *t)
 		  test_tdset_needs_time_keeping(t));
 	TEST_CASE(t, "build_refuses_oversize_lengths",
 		  test_build_refuses_oversize_lengths(t));
+	TEST_CASE(t, "comset_keeps_an_unsupported_speed",
+		  test_comset_keeps_an_unsupported_speed(t));
 
 	/* Setup test environment once */
 	if (setup_test_environment(t) != 0) {

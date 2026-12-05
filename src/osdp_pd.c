@@ -788,6 +788,22 @@ static int pd_settle_staged_scbk(struct osdp_pd *pd, uint8_t cmd_id)
 	return OSDP_PD_ERR_REPLY;
 }
 
+/* The line speeds OSDP names (struct osdp_cmd_comset). */
+static bool is_osdp_baud_rate(uint32_t baud_rate)
+{
+	switch (baud_rate) {
+	case 9600:
+	case 19200:
+	case 38400:
+	case 57600:
+	case 115200:
+	case 230400:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 {
 	int i, ret = OSDP_PD_ERR_GENERIC, pos = 0;
@@ -1111,6 +1127,15 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 			cmd.comset.address = pd->address;
 			cmd.comset.baud_rate = pd->baud_rate;
 			break;
+		}
+		/* A PD that cannot comply answers with the values it will
+		 * use (v2.2 section 6.13): a speed OSDP does not name keeps
+		 * the current one, so one bad command cannot take the PD off
+		 * the bus. */
+		if (!is_osdp_baud_rate(cmd.comset.baud_rate)) {
+			LOG_WRN("COMSET to %" PRIu32 " baud; keeping %" PRIu32,
+				cmd.comset.baud_rate, pd->baud_rate);
+			cmd.comset.baud_rate = pd->baud_rate;
 		}
 		if (!do_command_callback(pd, &cmd)) {
 			ret = OSDP_PD_ERR_REPLY;
