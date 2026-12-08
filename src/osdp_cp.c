@@ -1393,11 +1393,12 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 		}
 		osdp_metrics_report(pd, OSDP_METRIC_COMMAND);
 		ret = OSDP_CP_ERR_INPROG;
+		/* Before the reset below, which clears packet_buf_len. */
+		pd->resp_timeout_ms = OSDP_RESP_TOUT_MS + cp_calculate_transmit_time(pd);
 		osdp_phy_state_reset(pd, false);
 		pd->reply_id = REPLY_INVALID;
 		pd->phy_state = OSDP_CP_PHY_STATE_REPLY_WAIT;
 		pd->phy_tstamp = osdp_millis_now();
-		pd->resp_timeout_ms = OSDP_RESP_TOUT_MS + cp_calculate_transmit_time(pd);
 		break;
 	case OSDP_CP_PHY_STATE_REPLY_WAIT:
 		rc = cp_process_reply(pd);
@@ -1433,8 +1434,9 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 		if (osdp_millis_since(pd->phy_tstamp) > pd->resp_timeout_ms) {
 			if (pd->phy_retry_count < OSDP_CMD_MAX_RETRIES) {
 				pd->phy_retry_count += 1;
-				LOG_DBG("No response in %dms post-transmit; probing (%d)",
-					OSDP_RESP_TOUT_MS, pd->phy_retry_count);
+				LOG_DBG("No response in %dms; probing (%d)",
+					(int)pd->resp_timeout_ms,
+					pd->phy_retry_count);
 				cp_phy_state_wait(pd, OSDP_CMD_RETRY_WAIT_MS);
 				return OSDP_CP_ERR_DEFER;
 			}

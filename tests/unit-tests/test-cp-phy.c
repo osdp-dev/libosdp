@@ -24,6 +24,7 @@ extern int test_osdp_compute_mac(struct osdp_pd *pd, int is_cmd,
 struct refresh_yield_test_data {
 	int send_count;
 	int last_pd_address;
+	int last_len;
 };
 
 static void reset_pd_packet_state(struct osdp_pd *pd)
@@ -49,6 +50,7 @@ static int test_cp_refresh_yield_send(void *data, uint8_t *buf, int len)
 
 	t->send_count++;
 	t->last_pd_address = buf[addr_offset] & 0x7f;
+	t->last_len = len;
 	return len;
 }
 
@@ -1463,6 +1465,72 @@ int test_cp_refresh_retries_on_next_turn_for_single_pd(struct osdp *ctx)
 	return 0;
 }
 
+/*
+ * A channel's send only queues the bytes, so the reply wait has to cover
+ * the command's own time on the wire. A FILETRANSFER fragment of ~240 bytes
+ * takes 250 ms at 9600 baud, longer than OSDP_RESP_TOUT_MS on its own.
+ */
+int test_cp_reply_wait_covers_transmit_time(struct osdp *ctx)
+{
+	struct refresh_yield_test_data data = {};
+	struct osdp_channel channel = {
+		.data = &data,
+		.send = test_cp_refresh_yield_send,
+		.recv = test_cp_refresh_yield_recv,
+		.flush = NULL,
+	};
+	osdp_pd_info_t info = {
+		.address = 101,
+		.baud_rate = 9600,
+		.flags = 0,
+		.scbk = NULL,
+	};
+	struct osdp *cp_ctx;
+	struct osdp_pd *pd0;
+	uint32_t wire_ms;
+
+	ARG_UNUSED(ctx);
+
+	printf(SUB_1 "Testing CP reply wait covers the command's transmit time -- ");
+
+	cp_ctx = (struct osdp *)osdp_cp_setup(&channel, 1, &info);
+	if (cp_ctx == NULL) {
+		printf("setup failed!\n");
+		return -1;
+	}
+
+	pd0 = osdp_to_pd(cp_ctx, 0);
+	SET_CURRENT_PD(cp_ctx, 0);
+
+	pd0->phy_state = OSDP_CP_PHY_STATE_WAIT;
+	pd0->cmd_id = CMD_POLL;
+	pd0->phy_retry_count = 1;
+	pd0->wait_ms = OSDP_CMD_RETRY_WAIT_MS;
+	pd0->phy_tstamp = osdp_millis_now() - pd0->wait_ms;
+
+	osdp_cp_refresh((osdp_t *)cp_ctx);
+	osdp_cp_refresh((osdp_t *)cp_ctx);
+	if (data.send_count != 1 ||
+	    pd0->phy_state != OSDP_CP_PHY_STATE_REPLY_WAIT) {
+		printf("command was not sent\n");
+		osdp_cp_teardown((osdp_t *)cp_ctx);
+		return -1;
+	}
+
+	wire_ms = (data.last_len * 10000U + info.baud_rate - 1) / info.baud_rate;
+	if (pd0->resp_timeout_ms != OSDP_RESP_TOUT_MS + wire_ms) {
+		printf("reply wait %ums for %d bytes; want %ums\n",
+		       (unsigned)pd0->resp_timeout_ms, data.last_len,
+		       (unsigned)(OSDP_RESP_TOUT_MS + wire_ms));
+		osdp_cp_teardown((osdp_t *)cp_ctx);
+		return -1;
+	}
+
+	osdp_cp_teardown((osdp_t *)cp_ctx);
+	printf("success!\n");
+	return 0;
+}
+
 int test_cp_phy_setup(struct test *t)
 {
 	/* mock application data */
@@ -1536,6 +1604,7 @@ void run_cp_phy_tests(struct test *t)
 	DO_TEST(t, test_cp_refresh_yields_from_waiting_pd);
 	DO_TEST(t, test_cp_refresh_yields_between_probe_retries);
 	DO_TEST(t, test_cp_refresh_retries_on_next_turn_for_single_pd);
+	DO_TEST(t, test_cp_reply_wait_covers_transmit_time);
 
 	printf(SUB_1 "cp_phy tests %s\n", t->failure == 0 ? "succeeded" : "failed");
 
