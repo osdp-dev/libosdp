@@ -3,15 +3,17 @@
 The prose behind <https://doc.osdp.dev>. It lives here so each release
 branch carries the docs for the API it ships; the site builder in the
 [doc.osdp.dev](https://github.com/Osprio/Doc.OSDP.dev) repo renders this
-tree, plus the Doxygen comments in `include/osdp.h` and the Python
-docstrings, into the published site.
+tree, plus the Doxygen comments in `include/osdp.h`, the Python
+docstrings and the .NET binding's XML doc comments, into the published
+site.
 
 - `manifest.json` declares the sidebar, the Doxygen inputs and, when the
-  tree documents the Python bindings, the Python sources.
+  tree documents them, the Python sources and the .NET project.
 - `pages/` holds one markdown file per page. A comment such as
-  `<!-- doxygen:function:osdp_cp_setup -->` or
-  `<!-- pydoc:class:osdp.ControlPanel -->` is replaced with the rendered
-  API reference for that symbol.
+  `<!-- doxygen:function:osdp_cp_setup -->`,
+  `<!-- pydoc:class:osdp.ControlPanel -->` or
+  `<!-- csdoc:type:ControlPanel -->` is replaced with the rendered API
+  reference for that symbol.
 
 The site build fails when a marker names a symbol this tree's sources do
 not have, so a page must only reference API that exists on its branch.

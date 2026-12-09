@@ -8,6 +8,9 @@
     "exclude": ["python/osdp/_sys.pyi", "python/osdp/_marshal.py", "python/osdp/_validate.py"],
     "filter": "python/doxy-pyfilter.py"
   },
+  "dotnet": {
+    "project": "dotnet/src/LibOSDP/LibOSDP.csproj"
+  },
   "sidebar": [
     {
       "text": "Overview",
@@ -76,6 +79,22 @@
         { "text": "Commands", "href": "/python/commands", "source": "python/commands.md" },
         { "text": "Events", "href": "/python/events", "source": "python/events.md" },
         { "text": "API Reference", "href": "/python/api", "source": "python/api.md" }
+      ]
+    },
+    {
+      "text": ".NET",
+      "href": "/dotnet/",
+      "indexTitle": ".NET Bindings",
+      "summary": "Use LibOSDP from C# and .NET — the NuGet package, API reference, commands, and events.",
+      "intro": "The LibOSDP NuGet package runs the LibOSDP C library inside .NET, so you can build control panel and peripheral device applications in C# that speak exactly the protocol the hardware does. Start with getting started for installation and a minimal example, then keep the API reference handy, and use the commands and events pages for the records exchanged with a connected device at runtime.",
+      "items": [
+        { "text": "Getting Started", "href": "/dotnet/getting-started", "source": "dotnet/getting-started.md" },
+        { "text": "Build and Install", "href": "/dotnet/build-and-install", "source": "dotnet/build-and-install.md" },
+        { "text": "Control Panel", "href": "/dotnet/control-panel", "source": "dotnet/control-panel.md" },
+        { "text": "Peripheral Device", "href": "/dotnet/peripheral-device", "source": "dotnet/peripheral-device.md" },
+        { "text": "Commands", "href": "/dotnet/commands", "source": "dotnet/commands.md" },
+        { "text": "Events", "href": "/dotnet/events", "source": "dotnet/events.md" },
+        { "text": "API Reference", "href": "/dotnet/api", "source": "dotnet/api.md" }
       ]
     },
     {
