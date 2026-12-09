@@ -1136,7 +1136,8 @@ static inline bool sc_use_scbkd(struct osdp_pd *pd)
 /*
  * Latched the first time a secure channel comes up on the configured SCBK,
  * and never cleared: it outlives the session, the PD going offline, and the
- * re-INIT that follows, the same way pd->id does.
+ * re-INIT that follows, the same way pd->id does. A CP stops falling back to
+ * SCBK-D once it is set; a PD stops running plaintext commands.
  */
 static inline bool sc_was_established(struct osdp_pd *pd)
 {

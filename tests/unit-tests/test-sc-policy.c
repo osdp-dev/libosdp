@@ -674,6 +674,157 @@ static bool refused_chlng_leaves_key_choice(void)
 	return ok;
 }
 
+/*
+ * Bring a session up the way a CP does: CHLNG at sequence 0, SCRYPT at 1,
+ * then one MAC'd POLL at 2, which is how the CP shows it accepted the
+ * session. `scbk` is the key the CP holds, NULL for SCBK-D.
+ */
+static bool sc_session_on(struct osdp *ctx, const uint8_t *scbk)
+{
+	const uint8_t chlng_sb[] = { 3, SCS_11, scbk ? 1 : 0 };
+	const uint8_t scrypt_sb[] = { 3, SCS_13, scbk ? 1 : 0 };
+	const uint8_t rnd_a[8] = { 8, 7, 6, 5, 4, 3, 2, 1 };
+	bool use_mark = !IS_ENABLED(OPT_OSDP_SKIP_MARK_BYTE);
+	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
+	struct osdp_pd model;
+	uint8_t pkt[SCP_BUF_MAX];
+	int len, off, body;
+	uint16_t crc16;
+	bool ok;
+
+	len = scp_build_cmd(0, chlng_sb, sizeof(chlng_sb), CMD_CHLNG, rnd_a,
+			    sizeof(rnd_a), pkt);
+	scp_exchange(ctx, pkt, len);
+	if (scp_reply_byte(pd, 0) != REPLY_CCRYPT) {
+		return false;
+	}
+	/* REPLY_CCRYPT data: cUID[8] RND.B[8] cryptogram[16] */
+	off = scp_reply_off(pd) + 1;
+
+	memset(&model, 0, sizeof(model));
+	osdp_sc_setup(&model);
+	if (scbk) {
+		memcpy(model.sc.scbk, scbk, 16);
+	} else {
+		SET_FLAG(&model, PD_FLAG_SC_USE_SCBKD);
+	}
+	memcpy(model.sc.cp_random, rnd_a, 8);
+	memcpy(model.sc.pd_random, scp_tx + off + 8, 8);
+	osdp_compute_session_keys(&model);
+	osdp_compute_cp_cryptogram(&model);
+	len = scp_build_cmd(1, scrypt_sb, sizeof(scrypt_sb), CMD_SCRYPT,
+			    model.sc.cp_cryptogram, 16, pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = scp_reply_byte(pd, 0) == REPLY_RMAC_I && sc_is_active(pd);
+
+	/* SOM ADDR LEN_LSB LEN_MSB CTRL SB_LEN SB_TYPE CMD MAC[4] CRC[2] */
+	osdp_compute_rmac_i(&model);
+	len = 0;
+	if (use_mark) {
+		pkt[len++] = 0xff;
+	}
+	body = len;
+	pkt[len++] = 0x53;
+	pkt[len++] = SCP_ADDR;
+	pkt[len++] = 14;
+	pkt[len++] = 0;
+	pkt[len++] = 2 | SCP_CTRL_CRC | SCP_CTRL_SCB;
+	pkt[len++] = 2;
+	pkt[len++] = SCS_15;
+	pkt[len++] = CMD_POLL;
+	osdp_compute_mac(&model, 1, pkt + body, len - body);
+	memcpy(pkt + len, model.sc.c_mac, 4);
+	len += 4;
+	crc16 = test_osdp_compute_crc16(pkt + body, len - body);
+	pkt[len++] = crc16 & 0xff;
+	pkt[len++] = (crc16 >> 8) & 0xff;
+	osdp_sc_teardown(&model);
+	scp_exchange(ctx, pkt, len);
+	return ok && scp_reply_byte(pd, 0) == REPLY_ACK && sc_is_active(pd);
+}
+
+/*
+ * Sequence 0 restarts the link and ends the session, and needs no key: any
+ * device on the bus can send it. A PD that has had a session on its real
+ * key must not then run a plaintext command, or that one frame downgrades
+ * it. CMD_POLL is answered by the library itself, so an ACK here means a
+ * plaintext command executed.
+ */
+static bool seq0_plaintext_after_real_key_session(uint8_t cmd_id,
+						  uint8_t want_reply,
+						  uint8_t want_nak)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd *pd;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = sc_session_on(ctx, scp_scbk);
+	len = scp_build_cmd(0, NULL, 0, cmd_id, NULL, 0, pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_reply_byte(pd, 0) == want_reply &&
+	     (want_reply != REPLY_NAK || scp_reply_byte(pd, 1) == want_nak);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+static bool seq0_plaintext_command_naked_after_session(void)
+{
+	return seq0_plaintext_after_real_key_session(CMD_POLL, REPLY_NAK,
+						     OSDP_PD_NAK_SC_COND);
+}
+
+/* A CP restarting after a link loss opens with ID; that must still work. */
+static bool seq0_plaintext_id_answered_after_session(void)
+{
+	const uint8_t id_data[] = { 0 };
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd *pd;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = sc_session_on(ctx, scp_scbk);
+	len = scp_build_cmd(0, NULL, 0, CMD_ID, id_data, sizeof(id_data), pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_reply_byte(pd, 0) == REPLY_PDID;
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/*
+ * A session on SCBK-D proves nothing about who is on the bus, so it leaves
+ * an install-mode PD as willing to run plaintext as it was before.
+ */
+static bool scbkd_session_does_not_refuse_plaintext(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_INSTALL_MODE);
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd *pd;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = sc_session_on(ctx, NULL) && sc_use_scbkd(pd);
+	len = scp_build_cmd(0, NULL, 0, CMD_POLL, NULL, 0, pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_reply_byte(pd, 0) == REPLY_ACK;
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
 /* Clearing the capability after setup is the documented way to turn SC off;
  * it has to disable the channel too, not just change what we advertise. */
 static bool set_capabilities_can_disable_sc(void)
@@ -968,6 +1119,12 @@ void run_sc_policy_tests(struct test *t)
 		  scrypt_selector_does_not_switch_key());
 	TEST_CASE(t, "refused_chlng_leaves_key_choice",
 		  refused_chlng_leaves_key_choice());
+	TEST_CASE(t, "seq0_plaintext_command_naked_after_session",
+		  seq0_plaintext_command_naked_after_session());
+	TEST_CASE(t, "seq0_plaintext_id_answered_after_session",
+		  seq0_plaintext_id_answered_after_session());
+	TEST_CASE(t, "scbkd_session_does_not_refuse_plaintext",
+		  scbkd_session_does_not_refuse_plaintext());
 	TEST_CASE(t, "set_capabilities_can_disable_sc",
 		  set_capabilities_can_disable_sc());
 	TEST_CASE(t, "set_capabilities_is_refused_after_refresh",
