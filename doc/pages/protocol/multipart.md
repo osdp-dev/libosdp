@@ -1,5 +1,5 @@
 ---
-lastUpdated: 2026-11-26
+lastUpdated: 2026-12-11
 description: "How OSDP fragments large payloads — the spec section 5.10 multi-part format for smart-card commands, the separate file-transfer feature, and the under-specified biometric case — and how LibOSDP unifies all three behind one engine and one notification path."
 ---
 # Multi-part Messages
@@ -254,6 +254,15 @@ This is why the [command table](/protocol/commands-and-replies) marks
 `REPLY_BIOREADR` as multi-part *opt-in* rather than plain multi-part like the
 PIV replies: the same family machinery is reused, but only by mutual agreement
 and outside the letter of the standard.
+
+On the CP, a multi-part reply changes when `OSDP_CMD_BIOREAD` completes: once
+the template has been reassembled, not when its first fragment arrives, and
+the reassembled `OSDP_EVENT_BIOREADR` reaches the event callback before the
+command completes. The exception is when another engine (a file transfer, say)
+is already running an operation on the PD. The command then completes when the
+first fragment is accepted, as it does without the flag, and the reassembled
+event arrives on a later poll, after the completion. If that reassembly fails,
+no event follows; its `OSDP_NOTIFICATION_MP_DONE` reports how it ended.
 
 ## See also
 

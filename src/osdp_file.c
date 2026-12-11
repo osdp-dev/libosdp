@@ -59,6 +59,7 @@ static inline void file_state_reset(struct osdp_pd *pd)
 	f->flags = 0;
 	f->errors = 0;
 	f->is_open = false;
+	f->open_pending = false;
 	f->keep_alive_pending = false;
 	f->write_failed = false;
 	f->finalize_tstamp = 0;
@@ -233,7 +234,7 @@ int osdp_file_cmd_stat_decode(struct osdp_pd *pd, uint8_t *buf, int len)
 		return -1;
 	}
 
-	if (!osdp_mp_is_active(&f->mp)) {
+	if (!osdp_mp_is_active(&f->mp) || f->open_pending) {
 		LOG_ERR("Stat_Decode: File transfer is not in progress!");
 		return -1;
 	}
@@ -517,7 +518,9 @@ int osdp_file_tx_request_cancel(struct osdp_pd *pd)
 	/*
 	 * Cooperative, not immediate: the transfer ends on the next refresh
 	 * tick, which is also where CMD_ABORT goes out to the PD. Tearing it
-	 * down here would skip that and leave the PD waiting.
+	 * down here would skip that and leave the PD waiting. A transfer still
+	 * waiting for its open ends on that tick too, unopened, and with no
+	 * CMD_ABORT since the PD never heard of it.
 	 */
 	osdp_mp_request_cancel(&f->mp);
 	return 0;
@@ -528,6 +531,46 @@ void osdp_file_tx_abort(struct osdp_pd *pd)
 	if (osdp_file_tx_is_active(pd)) {
 		file_transition_done(pd, OSDP_MP_OUTCOME_ABORTED);
 	}
+}
+
+/*
+ * Open the file of a submitted transfer and size the engine from it. A
+ * failure ends the transfer as aborted; nothing has reached the PD yet, so
+ * there is nothing to tell it.
+ */
+static int file_tx_open(struct osdp_pd *pd)
+{
+	struct osdp_file *f = TO_FILE(pd);
+	uint32_t size = 0;
+
+	/* Cleared first: open() is an application callback, and a cancel or
+	 * submit it makes must see a transfer that is past waiting. */
+	f->open_pending = false;
+
+	if (f->ops.open(f->ops.arg, f->file_id, &size) < 0) {
+		LOG_ERR("TX_Open: Open failed! fd:%d", f->file_id);
+		file_transition_done(pd, OSDP_MP_OUTCOME_ABORTED);
+		return -1;
+	}
+	f->is_open = true;
+
+	if (size == 0) {
+		LOG_ERR("TX_Open: Invalid file size %" PRIu32, size);
+		file_transition_done(pd, OSDP_MP_OUTCOME_ABORTED);
+		return -1;
+	}
+
+	/* A cancel made from inside open() still precedes the first frame. */
+	if (osdp_mp_cancel_requested(&f->mp)) {
+		LOG_INF("TX_Open: Cancelled file fd:%d during its open",
+			f->file_id);
+		file_transition_done(pd, OSDP_MP_OUTCOME_ABORTED);
+		return -1;
+	}
+
+	LOG_INF("TX_Open: Starting file transfer of size: %" PRIu32, size);
+	osdp_mp_tx_init(&f->mp, size, OSDP_MP_W32);
+	return 0;
 }
 
 /**
@@ -546,8 +589,21 @@ int osdp_file_tx_get_command(struct osdp_pd *pd)
 		return 0;
 	}
 
+	if (f->open_pending) {
+		if (osdp_mp_cancel_requested(&f->mp)) {
+			LOG_INF("Cancelled file fd:%d before its open",
+				f->file_id);
+			file_transition_done(pd, OSDP_MP_OUTCOME_ABORTED);
+			return 0;
+		}
+		if (file_tx_open(pd) < 0) {
+			return 0;
+		}
+	}
+
 	/* Flush a START deferred by osdp_file_tx_command(): we are now on the
-	 * refresh context, before any fragment (PROGRESS) or terminal (DONE). */
+	 * refresh context, before any fragment (PROGRESS) or terminal (DONE).
+	 * After the open, so START reports the real size. */
 	osdp_mp_emit_start(&f->mp);
 
 	if (f->errors > OSDP_FILE_ERROR_RETRY_MAX ||
@@ -571,10 +627,11 @@ int osdp_file_tx_get_command(struct osdp_pd *pd)
 
 /**
  * Entry point based on command OSDP_CMD_FILE to kick off a new file transfer.
+ * Reserves the engine and returns; the file is opened by the next
+ * osdp_file_tx_get_command().
  */
 int osdp_file_tx_command(struct osdp_pd *pd, int file_id, uint32_t flags)
 {
-	uint32_t size = 0;
 	struct osdp_file *f = TO_FILE(pd);
 
 	if (f == NULL) {
@@ -605,30 +662,14 @@ int osdp_file_tx_command(struct osdp_pd *pd, int file_id, uint32_t flags)
 		return -1;
 	}
 
-	if (f->ops.open(f->ops.arg, file_id, &size) < 0) {
-		LOG_ERR("TX_init: Open failed! fd:%d", file_id);
-		return -1;
-	}
-
-	if (size == 0) {
-		LOG_ERR("TX_init: Invalid file size %" PRIu32, size);
-		if (f->ops.close(f->ops.arg) < 0) {
-			LOG_ERR("TX_init: File close failed; continuing");
-		}
-		return -1;
-	}
-
-	LOG_INF("TX_init: Starting file transfer of size: %" PRIu32, size);
-
 	file_state_reset(pd);
 	f->flags = flags;
 	f->file_id = file_id;
-	f->is_open = true;
+	f->open_pending = true;
 	osdp_mp_set_identity(&f->mp, OSDP_MP_MSG_FILE_TRANSFER, file_id);
-	/* This runs inline on the osdp_cp_submit_command() stack. START is
-	 * not emitted here; osdp_file_tx_get_command() emits it from the
-	 * osdp_cp_refresh() context like every other phase. */
-	osdp_mp_tx_init(&f->mp, size, OSDP_MP_W32);
+	/* START is not emitted here; osdp_file_tx_get_command() emits it
+	 * from osdp_cp_refresh() once the open has sized the transfer. */
+	osdp_mp_arm_unsized(&f->mp, OSDP_MP_W32);
 	return 0;
 }
 

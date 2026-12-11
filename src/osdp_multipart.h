@@ -137,6 +137,7 @@ static inline bool osdp_mp_cancel_requested(const struct osdp_multipart *mp)
 void osdp_mp_bind_ops(struct osdp_multipart *mp, const struct osdp_mp_ops *ops);
 void osdp_mp_bind_buffer(struct osdp_multipart *mp, uint8_t *buf, uint32_t len);
 bool osdp_mp_is_active(const struct osdp_multipart *mp);
+void osdp_mp_arm_unsized(struct osdp_multipart *mp, enum osdp_mp_width w);
 
 /* --- TX --- */
 int osdp_mp_tx_init(struct osdp_multipart *mp, uint32_t total,
