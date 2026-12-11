@@ -557,7 +557,7 @@ static int pd_prebuild_status_reply(struct osdp_pd *pd, int reply_id,
 	int len = 0, n, hdr_len, data_off, ret;
 	int packet_buf_size = get_tx_buf_size(pd);
 	uint8_t *pkt = osdp_tx_staging_buf(pd);
-	uint8_t *buf;
+	uint8_t *buf, *smb;
 	int max_len;
 
 	hdr_len = osdp_phy_packet_init(pd, pkt, packet_buf_size);
@@ -611,6 +611,15 @@ static int pd_prebuild_status_reply(struct osdp_pd *pd, int reply_id,
 		break;
 	default:
 		return -1;
+	}
+
+	/* osdp_phy_packet_init() leaves SCS_15 in the security block; a reply
+	 * is SCS_16, or SCS_18 when it carries data to encrypt (v2.2 D.1.4).
+	 * Same fix-up as pd_build_reply(). */
+	smb = osdp_phy_packet_get_smb(pd, pkt);
+	if (smb && (smb[1] > SCS_14) && sc_is_active(pd)) {
+		smb[0] = 2; /* length */
+		smb[1] = (len > 1) ? SCS_18 : SCS_16;
 	}
 
 	pd->packet_buf = pkt;

@@ -785,6 +785,7 @@ static bool test_status_reply_selection(struct test *t)
 	uint8_t poll_cmd[] = { 0x60 };
 	osdp_t *cp = NULL, *pd_ctx = NULL;
 	struct osdp_pd *pd;
+	uint8_t *smb, *data;
 	bool result = true;
 
 	printf(SUB_2 "testing reply selection for osdp_LSTAT\n");
@@ -820,6 +821,28 @@ static bool test_status_reply_selection(struct test *t)
 	result &= out_check_reply(pd, REPLY_LSTATR,
 				  "status filled in: osdp_LSTAT is answered"
 				  " with it");
+	pd->reply_prebuilt = false;
+
+	/* Under a secure channel a reply that carries data is SCS_18 and its
+	 * data is encrypted (v2.2 D.1.4), also when it was filled in. */
+	SET_FLAG(pd, PD_FLAG_SC_ACTIVE);
+	test_pd_decode_command(pd, lstat_cmd, sizeof(lstat_cmd));
+	result &= out_check_reply(pd, REPLY_LSTATR,
+				  "status filled in under a secure channel");
+	smb = osdp_phy_packet_get_smb(pd, pd->packet_buf);
+	if (!smb || smb[1] != SCS_18) {
+		printf(SUB_2 "the filled-in status reply has SCS_%02x, not"
+		       " SCS_18\n", smb ? smb[1] : 0);
+		result = false;
+	}
+	data = pd->packet_buf +
+	       osdp_phy_packet_get_data_offset(pd, pd->packet_buf) + 1;
+	if (memcmp(data, g_local_status.status.report, 2) == 0) {
+		printf(SUB_2 "the filled-in status reply went out in clear"
+		       " text\n");
+		result = false;
+	}
+	CLEAR_FLAG(pd, PD_FLAG_SC_ACTIVE);
 	pd->reply_prebuilt = false;
 
 	g_stat_answer = STAT_ANSWER_UNRELATED;
