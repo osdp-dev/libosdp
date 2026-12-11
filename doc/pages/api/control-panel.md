@@ -83,6 +83,19 @@ A multi-part operation already in progress (a file transfer, PIV data or a
 general authenticate exchange) is not a queued command; stop it with
 `osdp_cp_cancel`.
 
+::: info File transfer opens the file after the submit
+Submitting an `OSDP_CMD_FILE_TX` does not call into your application. The
+submit checks the command, that file ops are registered
+(`osdp_file_register_ops`) and that no other multi-part operation runs on the
+PD. The file is opened by a later `osdp_cp_refresh`, just before the first
+`CMD_FILETRANSFER` goes out, so a missing file does not fail the submit.
+
+A file that fails to open, or opens with size 0, ends the transfer there. With
+notifications enabled you get `OSDP_NOTIFICATION_MP_START` with a total of 0,
+then `OSDP_NOTIFICATION_MP_DONE` with `OSDP_MP_OUTCOME_ABORTED`; the command
+completes with `OSDP_COMPLETION_FAILED`.
+:::
+
 <!-- doxygen:function:osdp_cp_cancel -->
 
 <!-- doxygen:enum:osdp_mp_msg_type -->

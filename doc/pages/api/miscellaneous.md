@@ -56,6 +56,22 @@ layout against the library's with `osdp_get_abi_info()`.
 Register a set of file callbacks so LibOSDP can drive an OSDP file transfer
 against storage your application controls.
 
+::: warning File ops run inside a refresh
+Every file op, `open` included, runs inside a refresh and follows the rules of
+any other callback: a nested refresh from within one does nothing. On the CP,
+`open` runs in the `osdp_cp_refresh` after an accepted `OSDP_CMD_FILE_TX`,
+just before the first `CMD_FILETRANSFER` goes out; on the PD, in the
+`osdp_pd_refresh` that receives the first one. A refresh serves every PD of
+the context in turn, so an op that blocks holds up the polls of every PD on the
+bus for as long as it takes.
+:::
+
+On the CP, an `open` that returns `-1` or a size of 0 ends the transfer before
+anything reaches the PD, with `OSDP_MP_OUTCOME_ABORTED` as its outcome; a file
+that opened with size 0 is closed again first. Until `open` has run, the
+transfer is already in progress: `osdp_get_file_tx_status` reports a size and
+offset of 0.
+
 <!-- doxygen:typedef:osdp_file_open_fn_t -->
 
 <!-- doxygen:typedef:osdp_file_read_fn_t -->

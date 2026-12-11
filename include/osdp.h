@@ -2149,8 +2149,7 @@ osdp_t *osdp_pd_setup(struct osdp_channel *channel, const osdp_pd_info_t *info);
  *
  * @note LibOSDP runs the application's callbacks -- channel, file ops,
  * command, event, completion and log -- from inside osdp_cp_refresh(),
- * osdp_pd_refresh(), the flush calls, teardown, and osdp_cp_submit_command()
- * (which opens the file of an OSDP_CMD_FILE_TX it starts). From inside a
+ * osdp_pd_refresh(), the flush calls and teardown. From inside a
  * callback, an application may submit, flush, cancel and query the context the
  * callback belongs to. LibOSDP refuses the calls that would pull the context
  * out from under the code that ran the callback: a nested refresh returns
@@ -2362,8 +2361,7 @@ int osdp_cp_add_pd(osdp_t *ctx, int num_pd, const osdp_pd_info_t *info);
  *
  * @note LibOSDP runs the application's callbacks -- channel, file ops,
  * command, event, completion and log -- from inside osdp_cp_refresh(),
- * osdp_pd_refresh(), the flush calls, teardown, and osdp_cp_submit_command()
- * (which opens the file of an OSDP_CMD_FILE_TX it starts). From inside a
+ * osdp_pd_refresh(), the flush calls and teardown. From inside a
  * callback, an application may submit, flush, cancel and query the context the
  * callback belongs to. LibOSDP refuses the calls that would pull the context
  * out from under the code that ran the callback: a nested refresh returns

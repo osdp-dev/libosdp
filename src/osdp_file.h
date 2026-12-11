@@ -38,6 +38,13 @@ struct osdp_file {
 	int file_id;
 	struct osdp_multipart mp; /* owns state/offset/total/codec/abort/wait */
 	bool is_open;
+	/*
+	 * CP: submitted, not opened yet. The open runs on the refresh that
+	 * sends the first FILETRANSFER, so the submit never waits on the
+	 * application. The engine is armed meanwhile, which keeps every busy
+	 * check and abort path counting the transfer as active.
+	 */
+	bool open_pending;
 	bool keep_alive_pending; /* PD: last frame was a zero-length ping */
 	bool write_failed; /* PD: app write() failed; answer with an abort */
 	tick_t finalize_tstamp; /* PD: when finalize first said "not yet" */

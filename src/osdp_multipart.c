@@ -126,6 +126,19 @@ bool osdp_mp_is_active(const struct osdp_multipart *mp)
 	return mp->state == OSDP_MP_INPROG || mp->state == OSDP_MP_WAIT;
 }
 
+/* Mark a transfer active before its size is known: busy checks see it, and
+ * osdp_mp_finish() still reports its DONE. The real init replaces it. */
+void osdp_mp_arm_unsized(struct osdp_multipart *mp, enum osdp_mp_width w)
+{
+	mp->width = w;
+	mp->total = 0;
+	mp->offset = 0;
+	mp->last_len = 0;
+	mp->last_off = 0;
+	mp->start_emitted = false;
+	mp->state = OSDP_MP_INPROG;
+}
+
 int osdp_mp_tx_init(struct osdp_multipart *mp, uint32_t total,
 		    enum osdp_mp_width w)
 {

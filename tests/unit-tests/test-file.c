@@ -33,6 +33,8 @@ struct test_data {
 	 * refused by the fops rather than by the engine under test.
 	 */
 	bool allow_reopen;
+	int open_count; /* total open() calls */
+	bool open_fails; /* if true, every open() fails */
 	/* Receiver-side failure injection (PD write callback only) */
 	int write_count; /* total write() calls */
 	int write_fail_after; /* if >0, writes past this many fail */
@@ -44,6 +46,11 @@ struct test_data receiver_data;
 static int test_fops_open(void *arg, int file_id, uint32_t *size)
 {
 	struct test_data *t = arg;
+
+	t->open_count++;
+	if (t->open_fails) {
+		return -1;
+	}
 
 	if (file_id != 1 || (t->fd != 0 && !t->allow_reopen)) {
 		printf("%s_open: fd:%d send_fd:%d\n",
@@ -290,6 +297,7 @@ struct file_tx_opts {
 	bool cancel_mid_transfer; /* cancel once the transfer is under way */
 	bool restart_from_completion; /* re-submit FILE_TX from its completion */
 	int pd_write_fail_after; /* 0 = PD writes never fail */
+	bool cp_open_fails; /* the CP's open() fails */
 };
 
 static bool run_one_file_tx_case(struct test *t, const struct file_tx_opts *opts)
@@ -309,6 +317,7 @@ static bool run_one_file_tx_case(struct test *t, const struct file_tx_opts *opts
 	sender_data.read_busy_mod = opts->read_busy_mod;
 	sender_data.read_always_busy = opts->read_always_busy;
 	sender_data.allow_reopen = opts->restart_from_completion;
+	sender_data.open_fails = opts->cp_open_fails;
 	receiver_data.write_fail_after = opts->pd_write_fail_after;
 
 	struct osdp_file_ops sender_ops = {
@@ -560,6 +569,27 @@ static bool run_one_file_tx_case(struct test *t, const struct file_tx_opts *opts
 		       opts->label);
 		unlink(SEND_FILE);
 		unlink(REC_FILE);
+	} else if (opts->cp_open_fails) {
+		/* The submit was accepted; the open ran on a refresh and its
+		 * failure ended the transfer before anything was read. */
+		if (notif.start != 1 || sender_data.open_count != 1 ||
+		    sender_data.read_count != 0 || receiver_data.open_count) {
+			printf(SUB_1 "%s: start=%d CP open=%d read=%d PD "
+			       "open=%d, want 1/1/0/0\n", opts->label,
+			       notif.start, sender_data.open_count,
+			       sender_data.read_count,
+			       receiver_data.open_count);
+			goto error;
+		}
+		osdp_get_status_mask(cp_ctx, &status);
+		if (!(status & 1)) {
+			printf(SUB_1 "%s: PD went offline\n", opts->label);
+			goto error;
+		}
+		result = true;
+		printf(SUB_1 "%s: aborted at open as expected\n", opts->label);
+		unlink(SEND_FILE);
+		unlink(REC_FILE);
 	} else if (opts->cancel_mid_transfer) {
 		result = true;
 		printf(SUB_1 "%s: cancelled mid-transfer as expected\n",
@@ -765,8 +795,9 @@ static bool file_tx_pd_keep_alive(struct test *t)
 	memset(&g_notif, 0, sizeof(g_notif));
 	osdp_cp_set_event_callback(cp_ctx, event_callback, NULL);
 
-	if (osdp_file_tx_command(pd, 1, 0)) {
-		printf(SUB_1 "keep-alive: tx_command failed\n");
+	if (osdp_file_tx_command(pd, 1, 0) ||
+	    osdp_file_tx_get_command(pd) != CMD_FILETRANSFER) {
+		printf(SUB_1 "keep-alive: could not start the transfer\n");
 		goto teardown;
 	}
 
@@ -897,6 +928,7 @@ static bool file_tx_pd_abort_status(struct test *t)
 	osdp_cp_set_event_callback(cp_ctx, event_callback, NULL);
 
 	if (osdp_file_tx_command(pd, 1, 0) ||
+	    osdp_file_tx_get_command(pd) != CMD_FILETRANSFER ||
 	    osdp_file_cmd_tx_build(pd, buf, sizeof(buf)) < 0) {
 		printf(SUB_1 "pd-abort: could not start the transfer\n");
 		goto teardown;
@@ -934,70 +966,525 @@ void run_file_tx_pd_abort_status_tests(struct test *t)
 	TEST_CASE(t, "file_tx_pd_abort_status", file_tx_pd_abort_status(t));
 }
 
-static int g_empty_open_calls;
-static int g_empty_close_calls;
+/*
+ * The sender opens its file on the refresh that would send the first
+ * FILETRANSFER, not inside the submit. These cases drive that refresh step,
+ * osdp_file_tx_get_command(), by hand so each one can look at the engine
+ * between the submit and the open.
+ */
+#define OPEN_FILE_SIZE 64
 
-static int empty_fops_open(void *arg, int file_id, uint32_t *size)
+enum open_mode {
+	OPEN_OK,
+	OPEN_FAILS,
+	OPEN_EMPTY,
+	OPEN_CANCELS, /* succeeds, but cancels the transfer from inside open */
+};
+
+static struct {
+	enum open_mode mode;
+	int open_calls;
+	int read_calls;
+	int close_calls;
+	osdp_t *cp_ctx;
+	int cancel_rc;
+} g_open;
+
+static int open_fops_open(void *arg, int file_id, uint32_t *size)
 {
 	ARG_UNUSED(arg);
 	ARG_UNUSED(file_id);
-	g_empty_open_calls++;
-	*size = 0;
-	return 0;
+	g_open.open_calls++;
+	switch (g_open.mode) {
+	case OPEN_FAILS:
+		return -1;
+	case OPEN_EMPTY:
+		*size = 0;
+		return 0;
+	case OPEN_CANCELS:
+		g_open.cancel_rc = osdp_cp_cancel(g_open.cp_ctx, 0,
+						  OSDP_MP_MSG_FILE_TRANSFER);
+		*size = OPEN_FILE_SIZE;
+		return 0;
+	case OPEN_OK:
+	default:
+		*size = OPEN_FILE_SIZE;
+		return 0;
+	}
 }
 
-static int empty_fops_close(void *arg)
+static int open_fops_read(void *arg, void *buf, uint32_t size, uint32_t offset)
 {
 	ARG_UNUSED(arg);
-	g_empty_close_calls++;
+	ARG_UNUSED(offset);
+	g_open.read_calls++;
+	memset(buf, 0x5a, size);
+	return (int)size;
+}
+
+static int open_fops_close(void *arg)
+{
+	ARG_UNUSED(arg);
+	g_open.close_calls++;
 	return 0;
 }
 
-/* A file that opens but is empty is refused, and must be closed again. */
-static bool file_tx_empty_file(struct test *t)
-{
-	bool result = false;
-	osdp_t *cp_ctx = NULL, *pd_ctx = NULL;
+struct open_env {
+	osdp_t *cp_ctx;
+	osdp_t *pd_ctx;
 	struct osdp_pd *pd;
-	struct osdp_file_ops empty_ops = {
-		.open = empty_fops_open,
-		.read = test_fops_read,
+};
+
+static bool open_env_setup(struct test *t, struct open_env *env,
+			   enum open_mode mode)
+{
+	struct osdp_file_ops ops = {
+		.open = open_fops_open,
+		.read = open_fops_read,
 		.write = test_fops_write,
-		.close = empty_fops_close,
+		.close = open_fops_close,
 	};
 
-	printf("\nBegin file transfer test: empty file\n");
-
-	g_empty_open_calls = 0;
-	g_empty_close_calls = 0;
-	if (test_setup_devices(t, &cp_ctx, &pd_ctx)) {
+	memset(&g_open, 0, sizeof(g_open));
+	memset(&g_notif, 0, sizeof(g_notif));
+	g_open.mode = mode;
+	if (test_setup_devices_ext(t, &env->cp_ctx, &env->pd_ctx,
+				   OSDP_FLAG_ENABLE_NOTIFICATION, 0)) {
 		printf(SUB_1 "Failed to setup devices!\n");
-		goto done;
+		return false;
 	}
-	osdp_file_register_ops(cp_ctx, 0, &empty_ops);
-	pd = osdp_to_pd((struct osdp *)cp_ctx, 0);
+	osdp_file_register_ops(env->cp_ctx, 0, &ops);
+	osdp_cp_set_event_callback(env->cp_ctx, event_callback, NULL);
+	env->pd = osdp_to_pd((struct osdp *)env->cp_ctx, 0);
+	g_open.cp_ctx = env->cp_ctx;
+	return true;
+}
 
-	if (osdp_file_tx_command(pd, 1, 0) != -1) {
-		printf(SUB_1 "empty file: transfer started\n");
+static void open_env_teardown(struct open_env *env)
+{
+	osdp_cp_teardown(env->cp_ctx);
+	osdp_pd_teardown(env->pd_ctx);
+}
+
+/* The transfer ended with one MP_DONE carrying an aborted outcome, after its
+ * START, and released the engine. */
+static bool open_ended_aborted(struct open_env *env, const char *what)
+{
+	if (osdp_file_tx_is_active(env->pd)) {
+		printf(SUB_1 "%s: transfer still active\n", what);
+		return false;
+	}
+	if (g_notif.start != 1 || g_notif.count != 1 ||
+	    g_notif.arg1 != OSDP_MP_OUTCOME_ABORTED) {
+		printf(SUB_1 "%s: start=%d done=%d outcome=%d, want 1/1/%d\n",
+		       what, g_notif.start, g_notif.count, g_notif.arg1,
+		       OSDP_MP_OUTCOME_ABORTED);
+		return false;
+	}
+	return true;
+}
+
+static bool file_tx_submit_returns_before_open(struct test *t)
+{
+	struct open_env env;
+	uint32_t size = 1, offset = 1;
+	bool result = false;
+
+	printf("\nBegin file transfer test: submit returns before open is "
+	       "called\n");
+
+	if (!open_env_setup(t, &env, OPEN_OK))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
 		goto teardown;
 	}
-	if (g_empty_open_calls != 1 || g_empty_close_calls != 1) {
-		printf(SUB_1 "empty file: open %d, close %d, want 1 each\n",
-		       g_empty_open_calls, g_empty_close_calls);
+	if (g_open.open_calls != 0) {
+		printf(SUB_1 "open called %d times by the submit\n",
+		       g_open.open_calls);
+		goto teardown;
+	}
+	if (!osdp_file_tx_is_active(env.pd)) {
+		printf(SUB_1 "a transfer waiting to open is not active\n");
+		goto teardown;
+	}
+	if (osdp_get_file_tx_status(env.cp_ctx, 0, &size, &offset) != 0 ||
+	    size != 0 || offset != 0) {
+		printf(SUB_1 "status before open: size %" PRIu32
+		       " offset %" PRIu32 ", want 0/0\n", size, offset);
+		goto teardown;
+	}
+	if (osdp_file_tx_get_command(env.pd) != CMD_FILETRANSFER) {
+		printf(SUB_1 "the refresh after the submit sent no "
+		       "FILETRANSFER\n");
+		goto teardown;
+	}
+	if (g_open.open_calls != 1) {
+		printf(SUB_1 "open called %d times after the refresh, want 1\n",
+		       g_open.open_calls);
+		goto teardown;
+	}
+	if (osdp_get_file_tx_status(env.cp_ctx, 0, &size, &offset) != 0 ||
+	    size != OPEN_FILE_SIZE || offset != 0) {
+		printf(SUB_1 "status after open: size %" PRIu32
+		       " offset %" PRIu32 "\n", size, offset);
+		goto teardown;
+	}
+	if (g_notif.start != 1 || g_notif.count != 0) {
+		printf(SUB_1 "start=%d done=%d after open, want 1/0\n",
+		       g_notif.start, g_notif.count);
+		goto teardown;
+	}
+	/* A second refresh does not open again. */
+	if (osdp_file_tx_get_command(env.pd) != CMD_FILETRANSFER ||
+	    g_open.open_calls != 1) {
+		printf(SUB_1 "second refresh: open called %d times\n",
+		       g_open.open_calls);
 		goto teardown;
 	}
 	result = true;
 
 teardown:
-	osdp_cp_teardown(cp_ctx);
-	osdp_pd_teardown(pd_ctx);
-done:
+	open_env_teardown(&env);
 	return result;
 }
 
-void run_file_tx_empty_file_tests(struct test *t)
+static bool file_tx_open_fails_on_refresh(struct test *t)
 {
-	TEST_CASE(t, "file_tx_empty_file", file_tx_empty_file(t));
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: an open that fails on refresh "
+	       "ends the transfer with an aborted outcome\n");
+
+	if (!open_env_setup(t, &env, OPEN_FAILS))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
+		goto teardown;
+	}
+	if (osdp_file_tx_get_command(env.pd) != 0) {
+		printf(SUB_1 "a failed open still put a command on the wire\n");
+		goto teardown;
+	}
+	if (!open_ended_aborted(&env, "open fails"))
+		goto teardown;
+	if (g_open.open_calls != 1 || g_open.read_calls != 0 ||
+	    g_open.close_calls != 0) {
+		printf(SUB_1 "open %d read %d close %d, want 1/0/0\n",
+		       g_open.open_calls, g_open.read_calls,
+		       g_open.close_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+static bool file_tx_zero_size_open(struct test *t)
+{
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: a zero-size open ends the "
+	       "transfer and closes the file\n");
+
+	if (!open_env_setup(t, &env, OPEN_EMPTY))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
+		goto teardown;
+	}
+	if (osdp_file_tx_get_command(env.pd) != 0) {
+		printf(SUB_1 "an empty file still put a command on the wire\n");
+		goto teardown;
+	}
+	if (!open_ended_aborted(&env, "empty file"))
+		goto teardown;
+	if (g_open.open_calls != 1 || g_open.read_calls != 0 ||
+	    g_open.close_calls != 1) {
+		printf(SUB_1 "open %d read %d close %d, want 1/0/1\n",
+		       g_open.open_calls, g_open.read_calls,
+		       g_open.close_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+static bool file_tx_cancel_before_open(struct test *t)
+{
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: a transfer cancelled before its "
+	       "open never opens\n");
+
+	if (!open_env_setup(t, &env, OPEN_OK))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
+		goto teardown;
+	}
+	if (osdp_cp_cancel(env.cp_ctx, 0, OSDP_MP_MSG_FILE_TRANSFER) != 0) {
+		printf(SUB_1 "cancel refused a transfer waiting to open\n");
+		goto teardown;
+	}
+	/* Nothing reached the PD, so there is nothing to tell it. */
+	if (osdp_file_tx_get_command(env.pd) != 0) {
+		printf(SUB_1 "the cancel put a command on the wire\n");
+		goto teardown;
+	}
+	if (!open_ended_aborted(&env, "cancel before open"))
+		goto teardown;
+	if (g_open.open_calls != 0 || g_open.close_calls != 0) {
+		printf(SUB_1 "open %d close %d, want 0/0\n", g_open.open_calls,
+		       g_open.close_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+/* The PD going offline or being disabled aborts every engine; one waiting
+ * to open ends without opening or closing anything. */
+static bool file_tx_abort_before_open(struct test *t)
+{
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: a transfer aborted before its "
+	       "open never opens\n");
+
+	if (!open_env_setup(t, &env, OPEN_OK))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
+		goto teardown;
+	}
+	osdp_engines_abort(env.pd);
+	if (!open_ended_aborted(&env, "abort before open"))
+		goto teardown;
+	if (osdp_file_tx_get_command(env.pd) != 0 ||
+	    g_open.open_calls != 0 || g_open.close_calls != 0) {
+		printf(SUB_1 "open %d close %d after the abort, want 0/0\n",
+		       g_open.open_calls, g_open.close_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+/* Nothing reached the PD before the open, so a cancel made from inside it
+ * ends the transfer as quietly as one made before it. */
+static bool file_tx_cancel_during_open(struct test *t)
+{
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: a transfer cancelled from inside "
+	       "its open sends nothing\n");
+
+	if (!open_env_setup(t, &env, OPEN_CANCELS))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "submit refused\n");
+		goto teardown;
+	}
+	if (osdp_file_tx_get_command(env.pd) != 0) {
+		printf(SUB_1 "the cancel put a command on the wire\n");
+		goto teardown;
+	}
+	if (g_open.cancel_rc != 0) {
+		printf(SUB_1 "cancel from inside open refused\n");
+		goto teardown;
+	}
+	if (!open_ended_aborted(&env, "cancel during open"))
+		goto teardown;
+	if (g_open.open_calls != 1 || g_open.read_calls != 0 ||
+	    g_open.close_calls != 1) {
+		printf(SUB_1 "open %d read %d close %d, want 1/0/1\n",
+		       g_open.open_calls, g_open.read_calls,
+		       g_open.close_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+/* Teardown with an open pending settles the command and never touches the
+ * file. */
+static bool file_tx_teardown_before_open(struct test *t)
+{
+	struct open_env env;
+	struct osdp_cmd cmd = {
+		.id = OSDP_CMD_FILE_TX,
+		.file_tx = { .id = 1, .flags = 0 },
+	};
+	int cp_runner = -1, pd_runner = -1, waited = 0;
+	uint8_t status = 0;
+	bool result = false;
+
+	printf("\nBegin file transfer test: teardown of a transfer waiting to "
+	       "open\n");
+
+	if (!open_env_setup(t, &env, OPEN_OK))
+		return false;
+	osdp_cp_set_command_completion_callback(env.cp_ctx,
+						 test_cmd_completion_cb,
+						 &g_compl);
+	test_completion_reset(&g_compl);
+
+	cp_runner = async_runner_start(env.cp_ctx, osdp_cp_refresh);
+	pd_runner = async_runner_start(env.pd_ctx, osdp_pd_refresh);
+	if (cp_runner < 0 || pd_runner < 0) {
+		printf(SUB_1 "Failed to start runners\n");
+		goto stop;
+	}
+	while (1) {
+		osdp_get_status_mask(env.cp_ctx, &status);
+		if (status & 1)
+			break;
+		if (waited > 10 * 1000) {
+			printf(SUB_1 "PD failed to come online\n");
+			goto stop;
+		}
+		usleep(20 * 1000);
+		waited += 20;
+	}
+
+	/* No CP refresh from here on, so the open stays pending. */
+	async_runner_stop(cp_runner);
+	cp_runner = -1;
+
+	if (!test_submit_command(env.cp_ctx, 0, &cmd)) {
+		printf(SUB_1 "submit refused\n");
+		goto stop;
+	}
+	async_runner_stop(pd_runner);
+	pd_runner = -1;
+
+	osdp_cp_teardown(env.cp_ctx);
+	osdp_pd_teardown(env.pd_ctx);
+
+	if (test_completion_count(&g_compl) != 1 ||
+	    test_completion_id(&g_compl) != OSDP_CMD_FILE_TX ||
+	    test_completion_status(&g_compl) != OSDP_COMPLETION_ABORTED) {
+		printf(SUB_1 "%d completions, id %d, status %d; want 1 "
+		       "ABORTED FILE_TX\n", test_completion_count(&g_compl),
+		       test_completion_id(&g_compl),
+		       test_completion_status(&g_compl));
+		return false;
+	}
+	if (g_open.open_calls != 0 || g_open.close_calls != 0) {
+		printf(SUB_1 "open %d close %d, want 0/0\n", g_open.open_calls,
+		       g_open.close_calls);
+		return false;
+	}
+	return true;
+
+stop:
+	if (cp_runner >= 0)
+		async_runner_stop(cp_runner);
+	if (pd_runner >= 0)
+		async_runner_stop(pd_runner);
+	open_env_teardown(&env);
+	return result;
+}
+
+static bool file_tx_second_refused_before_open(struct test *t)
+{
+	struct open_env env;
+	bool result = false;
+
+	printf("\nBegin file transfer test: a second FILE_TX is refused while "
+	       "the first waits to open\n");
+
+	if (!open_env_setup(t, &env, OPEN_OK))
+		return false;
+
+	if (osdp_file_tx_command(env.pd, 1, 0) != 0) {
+		printf(SUB_1 "first submit refused\n");
+		goto teardown;
+	}
+	if (osdp_file_tx_command(env.pd, 1, 0) != -1) {
+		printf(SUB_1 "second submit accepted\n");
+		goto teardown;
+	}
+	if (!osdp_mp_engine_busy(env.pd)) {
+		printf(SUB_1 "the multi-part engine is free for another "
+		       "operation\n");
+		goto teardown;
+	}
+	if (g_open.open_calls != 0) {
+		printf(SUB_1 "open called %d times\n", g_open.open_calls);
+		goto teardown;
+	}
+	/* The first transfer is untouched and still opens. */
+	if (osdp_file_tx_get_command(env.pd) != CMD_FILETRANSFER ||
+	    g_open.open_calls != 1) {
+		printf(SUB_1 "first transfer did not open (open %d)\n",
+		       g_open.open_calls);
+		goto teardown;
+	}
+	result = true;
+
+teardown:
+	open_env_teardown(&env);
+	return result;
+}
+
+void run_file_tx_open_on_refresh_tests(struct test *t)
+{
+	TEST_CASE(t, "file_tx_submit_returns_before_open",
+		  file_tx_submit_returns_before_open(t));
+	TEST_CASE(t, "file_tx_open_fails_on_refresh",
+		  file_tx_open_fails_on_refresh(t));
+	TEST_CASE(t, "file_tx_zero_size_open", file_tx_zero_size_open(t));
+	TEST_CASE(t, "file_tx_cancel_before_open",
+		  file_tx_cancel_before_open(t));
+	TEST_CASE(t, "file_tx_abort_before_open",
+		  file_tx_abort_before_open(t));
+	TEST_CASE(t, "file_tx_cancel_during_open",
+		  file_tx_cancel_during_open(t));
+	TEST_CASE(t, "file_tx_teardown_before_open",
+		  file_tx_teardown_before_open(t));
+	TEST_CASE(t, "file_tx_second_refused_before_open",
+		  file_tx_second_refused_before_open(t));
+}
+
+void run_file_tx_open_fails_tests(struct test *t)
+{
+	/* Through the public API: the submit succeeds, and the failure
+	 * arrives as the transfer's outcome and its command's completion. */
+	struct file_tx_opts opts = {
+		.label = "CP open fails after an accepted submit",
+		.expected_outcome = OSDP_MP_OUTCOME_ABORTED,
+		.wait_deciseconds = 50, /* 5s */
+		.cp_open_fails = true,
+	};
+
+	TEST_CASE(t, "file_tx_open_fails", run_one_file_tx_case(t, &opts));
 }
 
 /*
@@ -1009,10 +1496,10 @@ static bool file_register_ops_setup_only(struct test *t)
 	bool result = false;
 	osdp_t *cp_ctx = NULL, *pd_ctx = NULL;
 	struct osdp_file_ops ops = {
-		.open = empty_fops_open,
+		.open = open_fops_open,
 		.read = test_fops_read,
 		.write = test_fops_write,
-		.close = empty_fops_close,
+		.close = open_fops_close,
 	};
 
 	printf("\nBegin file transfer test: register ops before refresh\n");

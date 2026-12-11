@@ -3235,16 +3235,9 @@ int osdp_cp_submit_command(osdp_t *ctx, int pd_idx, const struct osdp_cmd *cmd)
 {
 	input_check(ctx, pd_idx);
 	input_check_not_tearing_down(ctx);
-	struct osdp *cp_ctx = TO_OSDP(ctx);
 	struct osdp_pd *pd = osdp_to_pd(ctx, pd_idx);
-	bool was_running = cp_ctx->running;
-	int ret;
 
-	/* Starting a file transfer opens the file from in here. */
-	cp_ctx->running = true;
-	ret = cp_submit_command(pd, cmd);
-	cp_ctx->running = was_running;
-	return ret;
+	return cp_submit_command(pd, cmd);
 }
 
 /*
