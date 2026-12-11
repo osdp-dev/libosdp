@@ -1,5 +1,5 @@
 ---
-lastUpdated: 2026-11-26
+lastUpdated: 2026-12-11
 description: "LibOSDP control panel (CP) C API — set up an OSDP control panel, register peripheral devices, send commands, track completion, and handle events."
 ---
 # Control Panel
@@ -79,9 +79,25 @@ once.
 
 <!-- doxygen:function:osdp_cp_flush_commands -->
 
-A multi-part operation already in progress (a file transfer, PIV data or a
-general authenticate exchange) is not a queued command; stop it with
-`osdp_cp_cancel`.
+Refer to the [command structure](/api/command-structure) document for more
+information on how to populate the `cmd` structure.
+
+### Multi-part Commands
+
+`OSDP_CMD_FILE_TX`, `OSDP_CMD_PIVDATA`, `OSDP_CMD_GENAUTH` and
+`OSDP_CMD_CRAUTH` do not ride the command queue: a feature engine runs each one
+across many exchanges, so `osdp_cp_flush_commands` does not touch them. The
+completion callback fires when the operation ends, not when it is accepted, so
+the command must stay alive for the whole operation. Progress is reported
+meanwhile through the `OSDP_NOTIFICATION_MP_*` notifications (see
+[Multi-part Messages](/protocol/multipart#the-notification-path)).
+
+For `OSDP_CMD_PIVDATA`, `OSDP_CMD_GENAUTH` and `OSDP_CMD_CRAUTH`, the reply
+event (`OSDP_EVENT_PIVDATAR`, `OSDP_EVENT_GENAUTHR`, `OSDP_EVENT_CRAUTHR`)
+reaches the event callback before the command completes with
+`OSDP_COMPLETION_OK`. Only one such operation runs per PD at a time (OSDP v2.2
+§5.10.2): a second submission while one is running fails, including one made
+from within the reply event callback.
 
 ::: info File transfer opens the file after the submit
 Submitting an `OSDP_CMD_FILE_TX` does not call into your application. The
@@ -96,12 +112,17 @@ then `OSDP_NOTIFICATION_MP_DONE` with `OSDP_MP_OUTCOME_ABORTED`; the command
 completes with `OSDP_COMPLETION_FAILED`.
 :::
 
+`osdp_cp_cancel` asks a running multi-part operation to stop early: a file
+transfer, a smartcard operation or a multi-part biometric read. The request is
+cooperative, not immediate. The operation ends on a later `osdp_cp_refresh`,
+which is also when the PD is told to stop, and the command that started it
+completes as any other failed operation does: `OSDP_COMPLETION_FAILED`, with
+`OSDP_MP_OUTCOME_ABORTED` on the accompanying `OSDP_NOTIFICATION_MP_DONE`. A
+cancel adds no completion of its own.
+
 <!-- doxygen:function:osdp_cp_cancel -->
 
 <!-- doxygen:enum:osdp_mp_msg_type -->
-
-Refer to the [command structure](/api/command-structure) document for more
-information on how to populate the `cmd` structure.
 
 ### Command Completion
 

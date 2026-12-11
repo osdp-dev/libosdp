@@ -1,5 +1,5 @@
 ---
-lastUpdated: 2026-11-26
+lastUpdated: 2026-12-11
 description: "Miscellaneous LibOSDP C API helpers — logging, versioning, status, metrics, and file transfer utilities supporting OSDP control panel and peripheral device apps."
 ---
 # Miscellaneous
@@ -66,11 +66,32 @@ the context in turn, so an op that blocks holds up the polls of every PD on the
 bus for as long as it takes.
 :::
 
+Register the ops once, before the first refresh; `osdp_file_register_ops`
+refuses afterwards. To transfer different files, switch inside the registered
+ops, keyed on the file ID that `open` receives.
+
 On the CP, an `open` that returns `-1` or a size of 0 ends the transfer before
 anything reaches the PD, with `OSDP_MP_OUTCOME_ABORTED` as its outcome; a file
-that opened with size 0 is closed again first. Until `open` has run, the
-transfer is already in progress: `osdp_get_file_tx_status` reports a size and
-offset of 0.
+that opened with size 0 is closed again first.
+
+On the PD, a `write` that stores fewer bytes than it was given ends the
+transfer: the PD answers the CP with the abort status of `osdp_FTSTAT` and
+closes the file.
+
+Once the last byte has arrived, the PD calls `finalize`, and calls it again on
+each CP keep-alive for as long as it returns false. Meanwhile the PD answers
+`osdp_FTSTAT` with status 3 ("finishing", OSDP v2.2 §7.25) and the transfer
+stays open, so the application can verify, decrypt or install what it received
+without holding up the reply. `finalize` must return promptly on every call:
+long work belongs on another thread, with `finalize` only reporting whether it
+has finished.
+
+::: warning Writes can arrive while finalizing
+If the CP misses an `osdp_FTSTAT` and retransmits its last chunk while
+`finalize` is still returning false, LibOSDP calls `write` again with that
+data, even into a file the application may already be verifying or installing
+in the background. Applications must tolerate such calls.
+:::
 
 <!-- doxygen:typedef:osdp_file_open_fn_t -->
 
@@ -89,3 +110,7 @@ offset of 0.
 <!-- doxygen:enum:osdp_mp_outcome -->
 
 <!-- doxygen:function:osdp_get_file_tx_status -->
+
+The size and offset are a snapshot that the transfer has likely moved past by
+the time they are used. On the CP, a transfer whose file has not been opened
+yet is already in progress and reports a size and offset of 0.

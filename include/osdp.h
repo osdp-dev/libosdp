@@ -96,12 +96,8 @@ extern "C" {
 
 /**
  * @brief Allow a biometric read reply (REPLY_BIOREADR) to be split across many
- * packets so templates larger than one packet can be transferred. When set, a
- * short first reply (its `length` field carrying the total template size, but
- * fewer bytes physically present) starts a multi-part transfer whose remaining
- * fragments are pulled by subsequent poll cycles. This is non-conforming to the
- * standard, so it must be set independently on both the CP and the PD; when it
- * is not set, LibOSDP expects the whole template in a single packet.
+ * packets. Non-conforming to the standard, so it must be set on both the CP
+ * and the PD.
  *
  * @note This is an init-only flag; it applies to both CP and PD roles.
  */
@@ -624,16 +620,6 @@ enum osdp_biometric_status_e {
 /**
  * @brief Command sent from CP to instruct the PD to perform a biometric scan
  * and return the scan data in an `OSDP_EVENT_BIOREADR` event.
- *
- * @note When the reply is multi-part (see @ref OSDP_FLAG_BIOREADR_MULTIPART),
- * this command completes once the template has been reassembled, not when its
- * first fragment arrives, and the reassembled `OSDP_EVENT_BIOREADR` reaches
- * the event callback before the command completes. The exception is when
- * another feature engine (a file transfer, say) is already running an
- * operation on this PD: the command then completes when the first fragment is
- * accepted, as it does without the flag, and the reassembled event arrives on
- * a later poll, after the completion. If that reassembly fails, no event
- * follows; its @c OSDP_NOTIFICATION_MP_DONE reports how it ended.
  */
 struct osdp_cmd_bioread {
 	/**
@@ -723,9 +709,7 @@ struct osdp_cmd_tdset {
 
 /**
  * @brief Max PIV/auth payload, in bytes, that the smartcard command/event
- * structures (and the multipart reassembly context behind them) can carry.
- * These payloads travel as OSDP multi-part messages so they may span many
- * packets on the wire; this bound is on the reassembled whole.
+ * structures can carry.
  */
 #ifndef OSDP_PIV_DATA_MAX_LEN
 #define OSDP_PIV_DATA_MAX_LEN 256
@@ -734,7 +718,7 @@ struct osdp_cmd_tdset {
 /**
  * @brief Command sent from CP to retrieve the contents of a PIV object from
  * a smartcard attached to the PD (osdp_PIVDATA). The PD returns the data in
- * an `OSDP_EVENT_PIVDATAR` event, reassembled from the multi-part reply.
+ * an `OSDP_EVENT_PIVDATAR` event.
  */
 struct osdp_cmd_pivdata {
 	/**
@@ -753,9 +737,8 @@ struct osdp_cmd_pivdata {
 
 /**
  * @brief Command sent from CP to have the PD direct a cryptographic
- * challenge to its smartcard (osdp_GENAUTH / osdp_CRAUTH). The challenge is
- * carried as an OSDP multi-part message; the PD returns the response in an
- * `OSDP_EVENT_GENAUTHR` (resp. `OSDP_EVENT_CRAUTHR`) event.
+ * challenge to its smartcard (osdp_GENAUTH / osdp_CRAUTH). The PD returns the
+ * response in an `OSDP_EVENT_GENAUTHR` (resp. `OSDP_EVENT_CRAUTHR`) event.
  */
 struct osdp_cmd_auth {
 	/**
@@ -1179,10 +1162,6 @@ enum osdp_notification_type {
 
 /**
  * @brief Outcome reported by OSDP_NOTIFICATION_MP_DONE.
- *
- * OSDP_MP_OUTCOME_OK and OSDP_MP_OUTCOME_ABORTED apply to any multipart
- * transfer. The remaining values are file-transfer specific: only a transfer
- * of @ref OSDP_MP_MSG_FILE_TRANSFER ever reports them.
  */
 enum osdp_mp_outcome {
 	OSDP_MP_OUTCOME_OK = 0,           /**< Transfer completed successfully */
@@ -1941,11 +1920,6 @@ struct osdp_event_biomatchr {
 /**
  * @brief Payload of a smartcard/PIV reply (`OSDP_EVENT_PIVDATAR` /
  * `OSDP_EVENT_GENAUTHR` / `OSDP_EVENT_CRAUTHR`).
- *
- * These replies travel as OSDP multi-part messages. On the CP, the event
- * carries the fully reassembled payload. On the PD, the application submits
- * this event (from within the command callback for an inline reply, or later
- * for delivery on a subsequent poll) and libosdp fragments it on the wire.
  */
 struct osdp_event_piv_reply {
 	/**
@@ -2412,19 +2386,6 @@ void osdp_cp_teardown(osdp_t *ctx);
  * That callback is where a heap-allocated command should be freed. On a -1
  * return the command was never queued and is the application's to reuse at once.
  *
- * @note OSDP_CMD_FILE_TX, OSDP_CMD_PIVDATA, OSDP_CMD_GENAUTH and
- * OSDP_CMD_CRAUTH do not ride the command queue; a feature engine runs them
- * across many exchanges. The completion callback fires when the operation
- * ends, not when it is accepted, so @a cmd must stay alive for the whole
- * operation. Progress is reported meanwhile by the OSDP_NOTIFICATION_MP_*
- * notifications, and osdp_cp_cancel() asks such an operation to stop early.
- * For OSDP_CMD_PIVDATA, OSDP_CMD_GENAUTH and OSDP_CMD_CRAUTH the reply event
- * (OSDP_EVENT_PIVDATAR, OSDP_EVENT_GENAUTHR, OSDP_EVENT_CRAUTHR) reaches the
- * event callback before the command completes with OSDP_COMPLETION_OK, and
- * only one such operation runs per PD at a time (OSDP v2.2 §5.10.2): a second
- * submission while one is running fails, including from within the reply event
- * callback.
- *
  * @note Submission fails unless a completion callback is registered (see
  * osdp_cp_set_command_completion_callback()) -- the completion callback is
  * how ownership of the submitted command returns to the application.
@@ -2441,18 +2402,6 @@ int osdp_cp_submit_command(osdp_t *ctx, int pd, const struct osdp_cmd *cmd);
 
 /**
  * @brief Ask a running multi-part operation to stop early.
- *
- * Multi-part operations (file transfer, PIV data retrieval, general and
- * challenge/response authenticate, and a multi-part biometric read) run across
- * many exchanges after osdp_cp_submit_command() accepts them. This asks the
- * one named by @a what to terminate at the next opportunity.
- *
- * The request is cooperative, not immediate: the operation ends on a
- * subsequent osdp_cp_refresh(), which is also when the PD is told to stop. The
- * command that started it then completes exactly as any other failed operation
- * does -- @c OSDP_COMPLETION_FAILED, with @c OSDP_MP_OUTCOME_ABORTED on the
- * accompanying @c OSDP_NOTIFICATION_MP_DONE -- so a cancel adds no completion
- * of its own.
  *
  * @param ctx OSDP context
  * @param pd PD offset (0-indexed) of this PD in `osdp_pd_info_t *` passed to
@@ -2987,9 +2936,6 @@ typedef int (*osdp_file_read_fn_t)(void *arg, void *buf, uint32_t size,
  * @retval 0 on EOF
  * @retval -ve on errors.
  *
- * Writing fewer than @p size bytes ends the transfer: the PD answers the CP
- * with the abort status of osdp_FTSTAT and closes the file.
- *
  * @note LibOSDP will guarantee that size and offset params are always
  * positive and size is always greater than or equal to offset.
  */
@@ -3010,17 +2956,6 @@ typedef int (*osdp_file_close_fn_t)(void *arg);
 /**
  * @brief Decide how a received file transfer terminates. PD mode only.
  *
- * Called once the last byte of the file has been received, and again on each
- * CP keep-alive for as long as it returns false. While it returns false the PD
- * answers osdp_FTSTAT with status 3 ("finishing", OSDP v2.2 §7.25) and the
- * transfer stays open, so an application can verify, decrypt or install what
- * it received without holding up the reply.
- *
- * Runs on the same context as the other file ops, that is, inside
- * osdp_pd_refresh(). It must return promptly on every call; long work belongs
- * on another thread, with this callback only reporting whether it has
- * finished.
- *
  * @param arg      Opaque pointer that was provided in @ref osdp_file_ops when
  *                 the ops struct was registered.
  * @param outcome  Terminal outcome, filled in only when returning true.
@@ -3032,12 +2967,6 @@ typedef int (*osdp_file_close_fn_t)(void *arg);
  *
  * @note An unregistered (NULL) finalize behaves as returning true with
  * OSDP_MP_OUTCOME_OK.
- *
- * @note The transfer remains open for as long as this returns false. If the
- * CP misses an osdp_FTSTAT and retransmits its last chunk, LibOSDP re-drives
- * @ref osdp_file_write_fn_t with that retransmitted data during this window,
- * even into a file the application may already be verifying or installing in
- * the background. Applications must tolerate such calls.
  */
 typedef bool (*osdp_file_finalize_fn_t)(void *arg,
 					enum osdp_mp_outcome *outcome,
@@ -3067,10 +2996,6 @@ struct osdp_file_ops {
  * @brief Register a global file operations struct with OSDP. Both CP and PD
  * modes should have done so already before CP can sending a OSDP_CMD_FILE_TX.
  *
- * Setup only: call it before the first osdp_cp_refresh() or osdp_pd_refresh();
- * it returns -1 afterwards. Swap files from inside the registered ops instead,
- * keyed on the file ID that open() receives.
- *
  * @param ctx OSDP context
  * @param pd PD number in case of CP. This param is ignored in PD mode
  * @param ops Populated file operations struct
@@ -3092,9 +3017,6 @@ int osdp_file_register_ops(osdp_t *ctx, int pd,
  * @param size Total size of the file (as obtained from file_ops->open())
  * @param offset Offset into the file that has been sent/received (CP/PD)
  * @retval 0 on success. -1 on errors.
- *
- * @note The values are a snapshot the transfer has likely moved past by the
- * time they are used, which is what a progress reading is.
  */
 OSDP_EXPORT
 int osdp_get_file_tx_status(const osdp_t *ctx, int pd, uint32_t *size,
