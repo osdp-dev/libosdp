@@ -25,7 +25,7 @@ cmake_policy(SET CMP0063 NEW)
 # Generate compile_commands.json for IDE support
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-project(libosdp VERSION 4.0.0)
+project(libosdp VERSION 4.0.1)
 
 # Pre-release marker: "dev" while the next release is prepared but unpublished,
 # empty once published. Kept separate from the numeric project() version (which
