@@ -1043,11 +1043,6 @@ static int pd_build_reply(struct osdp_pd *pd, uint8_t *buf, int max_len)
 	default: BUG();
 	}
 
-	if (smb && (smb[1] > SCS_14) && sc_is_active(pd)) {
-		smb[0] = 2; /* length */
-		smb[1] = (len > 1) ? SCS_18 : SCS_16;
-	}
-
 	if (ret != 0) {
 		/* catch all errors and report it as a RECORD error to CP */
 		LOG_ERR("Failed to build REPLY: %s(%02x); Sending NAK instead!",
@@ -1056,6 +1051,16 @@ static int pd_build_reply(struct osdp_pd *pd, uint8_t *buf, int max_len)
 		buf[0] = REPLY_NAK;
 		buf[1] = OSDP_PD_NAK_RECORD;
 		len = 2;
+	}
+
+	/**
+	 * Pick the SCS type only after the reply is final: a failed build is
+	 * rewritten as a NAK above, and that carries data bytes even when the
+	 * reply it replaced did not.
+	 */
+	if (smb && (smb[1] > SCS_14) && sc_is_active(pd)) {
+		smb[0] = 2; /* length */
+		smb[1] = (len > 1) ? SCS_18 : SCS_16;
 	}
 
 	return len;
