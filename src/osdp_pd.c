@@ -747,7 +747,7 @@ static inline void pd_sc_deactivate(struct osdp_pd *pd)
  * its main key and ends the session with a plaintext NAK: the CP sees no
  * MAC'd reply on the staged key and settles back on main as well.
  */
-static int pd_settle_staged_scbk(struct osdp_pd *pd, uint8_t cmd_id)
+static int pd_settle_staged_scbk(struct osdp_pd *pd)
 {
 	struct osdp_cmd cmd = {
 		.id = OSDP_CMD_KEYSET,
@@ -776,7 +776,6 @@ static int pd_settle_staged_scbk(struct osdp_pd *pd, uint8_t cmd_id)
 		return OSDP_PD_ERR_NONE;
 	}
 
-	pd->cmd_id = cmd_id;
 	if (pd->reply_id == REPLY_BUSY) {
 		return OSDP_PD_ERR_REPLY;
 	}
@@ -2027,7 +2026,7 @@ static int pd_receive_and_process_command(struct osdp_pd *pd)
 	}
 
 	if (ISSET_FLAG(pd, PD_FLAG_PKT_SC_VERIFIED)) {
-		err = pd_settle_staged_scbk(pd, buf[0]);
+		err = pd_settle_staged_scbk(pd);
 		if (err != OSDP_PD_ERR_NONE) {
 			return err;
 		}

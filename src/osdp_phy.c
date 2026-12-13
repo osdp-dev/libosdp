@@ -994,6 +994,14 @@ int osdp_phy_decode_packet(struct osdp_pd *pd, uint8_t **pkt_start)
 		}
 		len -= 4; /* consume MAC */
 
+		/* The MAC chain has moved on, so a resent copy of this command
+		 * would fail the check above. It has to be answered from the
+		 * reply cache, which is looked up by command ID, even when the
+		 * command is refused before it gets to pd_decode_command(). */
+		if (is_cmd) {
+			pd->cmd_id = data[0];
+		}
+
 		/* decrypt data block */
 		if (pkt->data[1] == SCS_17 || pkt->data[1] == SCS_18) {
 			/**
