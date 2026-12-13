@@ -311,6 +311,23 @@ int osdp_phy_finalize_packet(struct osdp_pd *pd, uint8_t *buf,
 		return OSDP_ERR_PKT_FMT;
 	}
 
+	/**
+	 * Types below SCS_15 are for the secure channel handshake, and the
+	 * builders set them. Every other secure packet gets its type here,
+	 * from its direction and whether data follows the ID byte, so that no
+	 * builder can send data unencrypted by leaving the type unset.
+	 */
+	if (sc_is_active(pd) &&
+	    pkt->control & PKT_CONTROL_SCB && pkt->data[1] >= SCS_15) {
+		data_len = len - (sizeof(struct osdp_packet_header) +
+				  pkt->data[0] + 1);
+		if (is_cp_mode(pd)) {
+			pkt->data[1] = (data_len > 0) ? SCS_17 : SCS_15;
+		} else {
+			pkt->data[1] = (data_len > 0) ? SCS_18 : SCS_16;
+		}
+	}
+
 	/* len: with CRC (2 bytes) or checksum (1 byte) */
 	checksum_len = (pkt->control & PKT_CONTROL_CRC) ? 2 : 1;
 	pkt->len_lsb = BYTE_0(len + checksum_len);
@@ -341,9 +358,6 @@ int osdp_phy_finalize_packet(struct osdp_pd *pd, uint8_t *buf,
 			 * Only the data portion of message (after id byte)
 			 * is encrypted. While (en)decrypting, we must skip
 			 * header, security block, and cmd/reply ID byte.
-			 *
-			 * Note: if cmd/reply has no data, we must set type to
-			 * SCS_15/SCS_16 and send them.
 			 */
 			data = pkt->data + pkt->data[0] + 1;
 			data_len = len - (sizeof(struct osdp_packet_header) +

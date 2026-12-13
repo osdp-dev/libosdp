@@ -517,16 +517,6 @@ static int cp_build_command(struct osdp_pd *pd, const struct osdp_cmd *cmd,
 		return OSDP_CP_ERR_GENERIC;
 	}
 
-	if (smb && (smb[1] > SCS_14) && sc_is_active(pd)) {
-		/**
-		 * When SC active and current cmd is not a handshake (<= SCS_14)
-		 * then we must set SCS type to 17 if this message has data
-		 * bytes and 15 otherwise.
-		 */
-		smb[0] = 2;
-		smb[1] = (len > 1) ? SCS_17 : SCS_15;
-	}
-
 	return len;
 
 out_of_space:

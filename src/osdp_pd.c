@@ -1915,16 +1915,6 @@ out:
 		}
 	}
 
-	/**
-	 * Pick the SCS type only after the reply is final: a failed build is
-	 * rewritten as a NAK above, and that carries data bytes even when the
-	 * reply it replaced did not.
-	 */
-	if (smb && (smb[1] > SCS_14) && sc_is_active(pd)) {
-		smb[0] = 2; /* length */
-		smb[1] = (len > 1) ? SCS_18 : SCS_16;
-	}
-
 	return len;
 }
 
