@@ -185,6 +185,11 @@ static bool piv_run_op(const char *label, const struct osdp_cmd *cmd,
 			return false;
 		}
 	}
+	/* The CP reports DONE only after it has delivered the reply. */
+	if (!piv_wait_for(&g_piv.mp_done, 1, 2000)) {
+		printf(SUB_2 "%s: operation never finished\n", label);
+		return false;
+	}
 	/* Lifecycle: one START, one DONE(OK), and — since the reply spans
 	 * more than one packet — at least one PROGRESS in between. */
 	if (g_piv.mp_start != 1 || g_piv.mp_done != 1 ||
