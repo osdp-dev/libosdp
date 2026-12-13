@@ -857,6 +857,7 @@ int osdp_phy_decode_packet(struct osdp_pd *pd, uint8_t **pkt_start)
 	int mac_offset, is_cmd, len = pd->packet_buf_len;
 	struct osdp_packet_header *pkt;
 	bool is_sc_active = sc_is_active(pd);
+	bool wrong_direction, is_nak_reply, clear_data;
 
 	CLEAR_FLAG(pd, PD_FLAG_PKT_SC_VERIFIED);
 	CLEAR_FLAG(pd, PD_FLAG_PKT_ASKS_SCBKD);
@@ -1000,6 +1001,33 @@ int osdp_phy_decode_packet(struct osdp_pd *pd, uint8_t **pkt_start)
 		 * command is refused before it gets to pd_decode_command(). */
 		if (is_cmd) {
 			pd->cmd_id = data[0];
+		}
+
+		/**
+		 * v2.2 D.1.4 fixes the SCS type by direction and has data sent
+		 * only encrypted. Checked after the MAC, which has to advance
+		 * the MAC chain for the NAK that answers a bad command.
+		 */
+		wrong_direction = is_cmd != (pkt->data[1] == SCS_15 ||
+					     pkt->data[1] == SCS_17);
+		/**
+		 * LibOSDP PDs up to v3.2.12 send the NAK for a reply they
+		 * failed to build as SCS_16. It exposes only an error code, so
+		 * it is not worth a restart of the secure channel.
+		 *
+		 * TODO: Stop allowing this NAK once PDs that old no longer
+		 * need to be supported.
+		 */
+		is_nak_reply = !is_cmd && data[0] == REPLY_NAK;
+		clear_data = pkt->data[1] < SCS_17 && len > 1 && !is_nak_reply;
+		if (wrong_direction || clear_data) {
+			LOG_ERR("%s(%02x) with SCS_%02x has %s",
+				is_cmd ? "CMD" : "REPLY", data[0], pkt->data[1],
+				wrong_direction ? "the wrong direction" :
+						  "unencrypted data");
+			pd->reply_id = REPLY_NAK;
+			pd->nak_code = OSDP_PD_NAK_SC_COND;
+			return OSDP_ERR_PKT_NACK;
 		}
 
 		/* decrypt data block */
