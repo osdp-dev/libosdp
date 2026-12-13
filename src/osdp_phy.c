@@ -438,6 +438,27 @@ int osdp_phy_send_packet(struct osdp_pd *pd, uint8_t *buf, int len)
 	return len;
 }
 
+/**
+ * Put the cached reply on the wire again.
+ *
+ * If the channel is not ready for it, resend_pending is left set; call this
+ * again on a later refresh, before receiving anything.
+ */
+void osdp_phy_resend_last_reply(struct osdp_pd *pd)
+{
+	int ret;
+
+	/* The cache may have been emptied while the resend was pending */
+	if (pd->last_tx_len == 0) {
+		pd->resend_pending = false;
+		return;
+	}
+
+	/* A fatal send error (ret < 0) is not retried; the peer may repeat */
+	ret = osdp_channel_send(pd, osdp_tx_staging_buf(pd), pd->last_tx_len);
+	pd->resend_pending = (ret == 0);
+}
+
 static int phy_validate_header(struct osdp_pd *pd, uint8_t *buf,
 			       unsigned long buf_len, unsigned long max_len)
 {
@@ -688,9 +709,7 @@ static int phy_check_packet(struct osdp_pd *pd, uint8_t *buf, int pkt_len)
 				if (id_pos < id_end &&
 				    buf[id_pos] == pd->last_cmd_id) {
 					LOG_DBG("Seq repeat: retransmitting cached reply");
-					osdp_channel_send(pd,
-						osdp_tx_staging_buf(pd),
-						pd->last_tx_len);
+					osdp_phy_resend_last_reply(pd);
 					return OSDP_ERR_PKT_SKIP;
 				}
 				/* seq matches but cmd id doesn't: drop the cache

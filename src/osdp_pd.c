@@ -2081,6 +2081,11 @@ static void osdp_pd_update(struct osdp_pd *pd)
 		notify_pd_status(pd, false);
 	}
 
+	if (pd->resend_pending) {
+		osdp_phy_resend_last_reply(pd);
+		return;
+	}
+
 	/* If a previous refresh left a finalized reply parked in packet_buf
 	 * (channel EAGAIN, or pd_prebuild_status_reply staged one), skip RX
 	 * entirely — accepting new RX would advance the sequence counter and

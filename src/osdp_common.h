@@ -778,6 +778,7 @@ struct osdp_pd {
 	 * repeat we re-emit those bytes verbatim (see phy_check_packet). */
 	uint16_t last_tx_len; /* 0 = cache empty */
 	uint8_t last_cmd_id;
+	bool resend_pending; /* channel was not ready for the repeat */
 
 	int cmd_id; /* Currently processing command ID */
 	int reply_id; /* Currently processing reply ID */
@@ -887,6 +888,7 @@ uint8_t *osdp_phy_packet_get_smb(struct osdp_pd *p, const uint8_t *buf);
 int osdp_phy_finalize_packet(struct osdp_pd *pd, uint8_t *buf, int len,
 			     int max_len);
 int osdp_phy_send_packet(struct osdp_pd *pd, uint8_t *buf, int len);
+void osdp_phy_resend_last_reply(struct osdp_pd *pd);
 void osdp_phy_progress_sequence(struct osdp_pd *pd);
 void osdp_phy_release_packet(struct osdp_pd *pd);
 

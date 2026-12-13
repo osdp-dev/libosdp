@@ -29,16 +29,22 @@ extern uint8_t test_osdp_compute_checksum(uint8_t *msg, int length);
 #define TX_CAPTURE_MAX 256
 static uint8_t g_tx_capture[TX_CAPTURE_MAX];
 static int g_tx_capture_len;
+static int g_tx_not_ready; /* sends still to be turned away with a 0 */
 
 static void tx_capture_reset(void)
 {
 	memset(g_tx_capture, 0, sizeof(g_tx_capture));
 	g_tx_capture_len = 0;
+	g_tx_not_ready = 0;
 }
 
 static int pd_mock_send(void *data, uint8_t *buf, int len)
 {
 	ARG_UNUSED(data);
+	if (g_tx_not_ready > 0) {
+		g_tx_not_ready--;
+		return 0;
+	}
 	if (len > TX_CAPTURE_MAX) {
 		len = TX_CAPTURE_MAX;
 	}
@@ -169,6 +175,60 @@ static int test_pd_phy_retransmit_cached_reply(struct osdp *ctx)
 	if (p->last_tx_len != sizeof(pattern) ||
 	    p->last_cmd_id != CMD_POLL) {
 		printf("cache was mutated by retransmit path\n");
+		return -1;
+	}
+	printf("success!\n");
+	return 0;
+}
+
+/* A channel that is not ready for the repeat (say, the bus turnaround gap
+ * has not elapsed) must be offered it again on a later refresh. The CP times
+ * its repeats alike, so a channel not ready for one is seldom ready for the
+ * next, and the link goes down over a single lost reply. */
+static int test_pd_phy_retransmit_waits_for_channel(struct osdp *ctx)
+{
+	struct osdp_pd *p = osdp_to_pd(ctx, 0);
+	const uint8_t pattern[] = { 0xde, 0xad, 0xbe, 0xef };
+	uint8_t packet[32];
+	int pkt_len, early_len;
+
+	printf(SUB_1 "Testing PD seq-repeat waits for the channel -- ");
+
+	pkt_len = pd_test_build_cmd_packet(0x01 /* seq=1 */, CMD_POLL, NULL, 0,
+					   packet, sizeof(packet));
+	pd_prime_cached_reply(p, pattern, sizeof(pattern), CMD_POLL, 1);
+
+	tx_capture_reset();
+	g_tx_not_ready = 2;
+	osdp_rb_push_buf(p->rx_rb, packet, pkt_len);
+	osdp_pd_refresh((osdp_t *)ctx);
+	osdp_pd_refresh((osdp_t *)ctx);
+	early_len = g_tx_capture_len;
+	osdp_pd_refresh((osdp_t *)ctx);
+
+	if (early_len != 0 || g_tx_capture_len != (int)sizeof(pattern) ||
+	    memcmp(g_tx_capture, pattern, sizeof(pattern)) != 0) {
+		printf("sent %d bytes early, %d in the end\n", early_len,
+		       g_tx_capture_len);
+		return -1;
+	}
+
+	/* Once it is out, it must not go out again. */
+	tx_capture_reset();
+	osdp_pd_refresh((osdp_t *)ctx);
+	if (g_tx_capture_len != 0) {
+		printf("repeat was sent twice\n");
+		return -1;
+	}
+
+	/* Nor may it outlive the session it belongs to. */
+	g_tx_not_ready = 1;
+	osdp_rb_push_buf(p->rx_rb, packet, pkt_len);
+	osdp_pd_refresh((osdp_t *)ctx);
+	sc_deactivate(p);
+	osdp_pd_refresh((osdp_t *)ctx);
+	if (g_tx_capture_len != 0) {
+		printf("repeat outlived its session\n");
 		return -1;
 	}
 	printf("success!\n");
@@ -683,6 +743,7 @@ void run_pd_phy_tests(struct test *t)
 	}
 
 	DO_TEST(t, test_pd_phy_retransmit_cached_reply);
+	DO_TEST(t, test_pd_phy_retransmit_waits_for_channel);
 	DO_TEST(t, test_pd_phy_retransmit_cmd_id_mismatch);
 	DO_TEST(t, test_pd_phy_retransmit_sb_len_past_frame);
 	DO_TEST(t, test_pd_phy_retransmit_sb_len_into_mac);
