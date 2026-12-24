@@ -1141,8 +1141,9 @@ static bool only_install_mode_falls_back_to_scbkd(void)
 
 static bool established_pd_never_falls_back_to_scbkd(void)
 {
-	return chlng_failure_state(true, PD_FLAG_INSTALL_MODE) !=
-	       OSDP_CP_STATE_SC_CHLNG;
+	return chlng_failure_state(true, PD_FLAG_INSTALL_MODE) ==
+		       OSDP_CP_STATE_OFFLINE &&
+	       chlng_failure_state(true, 0) == OSDP_CP_STATE_OFFLINE;
 }
 
 static bool enforce_secure_still_wins_over_the_latch(void)

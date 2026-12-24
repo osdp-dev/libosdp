@@ -1155,8 +1155,8 @@ static inline bool sc_use_scbkd(struct osdp_pd *pd)
 /*
  * Latched the first time a secure channel comes up on the configured SCBK,
  * and never cleared: it outlives the session, the PD going offline, and the
- * re-INIT that follows, the same way pd->id does. A CP stops falling back to
- * SCBK-D once it is set; a PD stops running plaintext commands.
+ * re-INIT that follows, the same way pd->id does. Neither side runs plaintext
+ * commands once it is set, and a CP stops falling back to SCBK-D.
  */
 static inline bool sc_was_established(struct osdp_pd *pd)
 {
@@ -1271,6 +1271,29 @@ static inline bool is_bioreadr_multipart(struct osdp_pd *pd)
 static inline bool is_enforce_secure(struct osdp_pd *pd)
 {
 	return ISSET_FLAG(pd, PD_FLAG_ENFORCE_SECURE);
+}
+
+/*
+ * Whether this PD may be talked to only in a secure channel: because the app
+ * said so, or because a session on the real SCBK has been up. Anything on the
+ * bus can end a session without the key, so a link that ran on in plaintext
+ * after one would be downgraded by a single frame.
+ */
+static inline bool sc_is_required(struct osdp_pd *pd)
+{
+	return is_enforce_secure(pd) || sc_was_established(pd);
+}
+
+static inline bool sc_is_missing(struct osdp_pd *pd)
+{
+	return sc_is_required(pd) && !sc_is_active(pd);
+}
+
+/* What may be said without a session: enough to identify the PD and start one */
+static inline bool cmd_is_allowed_without_sc(int cmd_id)
+{
+	return cmd_id == CMD_ID || cmd_id == CMD_CAP ||
+	       cmd_id == CMD_CHLNG || cmd_id == CMD_SCRYPT;
 }
 
 static inline bool is_notifications_enabled(struct osdp_pd *pd)

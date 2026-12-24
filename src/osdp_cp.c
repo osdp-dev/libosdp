@@ -282,6 +282,15 @@ static int cp_build_command(struct osdp_pd *pd, const struct osdp_cmd *cmd,
 		return OSDP_CP_ERR_GENERIC;
 	}
 
+	/* A session can end in the middle of any state; whichever it was, only
+	 * a new handshake may follow. */
+	if (sc_is_missing(pd) && !cmd_is_allowed_without_sc(pd->cmd_id)) {
+		LOG_WRN("CMD: %s(%02x) needs a secure channel; restarting it",
+			osdp_cmd_name(pd->cmd_id), pd->cmd_id);
+		make_request(pd, CP_REQ_RESTART_SC);
+		return OSDP_CP_ERR_GENERIC;
+	}
+
 	if (!osdp_sc_accept_command(pd, pd->cmd_id)) {
 		LOG_ERR("CMD: %s(%02x) is out of order in the SC handshake",
 			osdp_cmd_name(pd->cmd_id), pd->cmd_id);
@@ -1703,6 +1712,12 @@ static int cp_get_online_command(struct osdp_pd *pd)
 	const struct osdp_cmd *cmd;
 	int ret;
 
+	/* Leave the app's commands queued; they go out in the new session. */
+	if (sc_is_missing(pd)) {
+		make_request(pd, CP_REQ_RESTART_SC);
+		return -1;
+	}
+
 	/*
 	 * A PD sizes its replies by its own buffer until told ours; one with
 	 * a larger buffer would otherwise send replies we have to drop. Sent
@@ -2083,7 +2098,7 @@ static enum osdp_cp_state_e get_next_ok_state(struct osdp_pd *pd)
 		if (sc_is_capable(pd)) {
 			return OSDP_CP_STATE_SC_CHLNG;
 		}
-		if (is_enforce_secure(pd)) {
+		if (sc_is_required(pd)) {
 			return OSDP_CP_STATE_OFFLINE;
 		}
 		return OSDP_CP_STATE_ONLINE;
@@ -2121,7 +2136,7 @@ static enum osdp_cp_state_e get_next_err_state(struct osdp_pd *pd)
 	case OSDP_CP_STATE_CAPDET:
 		return OSDP_CP_STATE_OFFLINE;
 	case OSDP_CP_STATE_SC_CHLNG:
-		if (is_enforce_secure(pd)) {
+		if (sc_is_required(pd)) {
 			return OSDP_CP_STATE_OFFLINE;
 		}
 		if (is_install_mode(pd) && !sc_use_scbkd(pd) &&
@@ -2131,12 +2146,12 @@ static enum osdp_cp_state_e get_next_err_state(struct osdp_pd *pd)
 		}
 		return OSDP_CP_STATE_ONLINE;
 	case OSDP_CP_STATE_SC_SCRYPT:
-		if (is_enforce_secure(pd)) {
+		if (sc_is_required(pd)) {
 			return OSDP_CP_STATE_OFFLINE;
 		}
 		return OSDP_CP_STATE_ONLINE;
 	case OSDP_CP_STATE_SET_SCBK:
-		if (is_enforce_secure(pd) || sc_use_scbkd(pd)) {
+		if (sc_is_required(pd) || sc_use_scbkd(pd)) {
 			return OSDP_CP_STATE_OFFLINE;
 		}
 		return OSDP_CP_STATE_ONLINE;
@@ -2177,8 +2192,8 @@ static void cp_transition_effects(struct osdp_pd *pd, enum osdp_cp_state_e cur,
 			if (next == OSDP_CP_STATE_SC_CHLNG) {
 				CLEAR_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
 			} else if (next == OSDP_CP_STATE_OFFLINE) {
-				LOG_INF("SC disabled/incapable; Set PD offline "
-					"due to ENFORCE_SECURE");
+				LOG_ERR("SC disabled/incapable but required; "
+					"Set PD offline");
 			}
 			break;
 		case OSDP_CP_STATE_SC_SCRYPT:
@@ -2209,17 +2224,16 @@ static void cp_transition_effects(struct osdp_pd *pd, enum osdp_cp_state_e cur,
 	switch (cur) {
 	case OSDP_CP_STATE_SC_CHLNG:
 		if (next == OSDP_CP_STATE_OFFLINE) {
-			LOG_ERR("CHLNG failed. Set PD offline due to "
-				"ENFORCE_SECURE");
+			LOG_ERR("CHLNG failed but SC is required; "
+				"Set PD offline");
+			if (sc_was_established(pd)) {
+				LOG_EM("SC failed on a PD that was secured"
+				       " before. Has this PD been swapped?");
+			}
 		} else if (next == OSDP_CP_STATE_SC_CHLNG) {
 			SET_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
 			LOG_WRN("SC Failed. Retry with SCBK-D");
 		} else {
-			if (sc_was_established(pd) && !sc_use_scbkd(pd)) {
-				LOG_EM("SC failed on a PD that was secured"
-				       " before; refusing SCBK-D. Has this PD"
-				       " been swapped?");
-			}
 			CLEAR_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
 			/**
 			 * SC setup failed; Update sc_tstamp so the next retry
@@ -2230,8 +2244,8 @@ static void cp_transition_effects(struct osdp_pd *pd, enum osdp_cp_state_e cur,
 		break;
 	case OSDP_CP_STATE_SC_SCRYPT:
 		if (next == OSDP_CP_STATE_OFFLINE) {
-			LOG_ERR("SCRYPT failed. Set PD offline due to "
-				"ENFORCE_SECURE");
+			LOG_ERR("SCRYPT failed but SC is required; "
+				"Set PD offline");
 		} else {
 			/* The PD may hold the session the CP just refused.
 			 * Starting over at sequence 0 makes it discard that
@@ -2245,8 +2259,7 @@ static void cp_transition_effects(struct osdp_pd *pd, enum osdp_cp_state_e cur,
 		sc_deactivate(pd);
 		notify_sc_status(pd);
 		if (next == OSDP_CP_STATE_OFFLINE) {
-			LOG_ERR("Failed to set SCBK; "
-				"Set PD offline due to ENFORCE_SECURE");
+			LOG_ERR("Failed to set SCBK; Set PD offline");
 		}
 		break;
 	default:

@@ -39,7 +39,8 @@ data.
 This process works if both the CP and PD have the same SCBK. If there is a
 mismatch, the CP will fail to verify the PD's authenticity when it receives
 `REPLY_CCRYPT`. The CP then goes online without a secure session and retries
-every 10 minutes.
+every 10 minutes, unless the PD [has had one
+before](#after-the-first-secure-session).
 
 A CP set up in [install mode](#install-mode) first tries a new SC handshake
 with SCBK-Default, in case the PD is in install mode too. It does so **only for
@@ -104,9 +105,11 @@ spec — and the CP would then send it the real SCBK for that address over that
 session. Return the bus to the genuine PD and every later session is readable.
 
 So the CP latches the first handshake that completes on the configured SCBK
-and refuses SCBK-Default for that PD from then on. The link falls back to plain
-text instead, or stays offline under ENFORCE_SECURE, and the failure is logged
-at emergency level.
+and from then on talks to that PD only in a secure channel on it, as if
+ENFORCE_SECURE were set. It tries neither SCBK-Default nor plain text: until a
+handshake on the SCBK succeeds the PD is offline, and the failure is logged at
+emergency level. The PD makes the same promise from its side, and refuses plain
+text commands after its first session.
 
 The latch survives the session ending, the PD going offline, and the re-INIT
 that follows, but it lives in the CP context — it cannot survive a restart of
@@ -247,7 +250,8 @@ The secure channel coming up is reported by `OSDP_NOTIFICATION_SC_STATUS`
 (with `OSDP_FLAG_ENABLE_NOTIFICATION`) or `osdp_get_sc_status_mask()`. A
 handshake that fails on the wrong key logs an error, which is expected here.
 The PD then comes online without a secure channel
-(`OSDP_NOTIFICATION_PD_STATUS`), or goes offline under ENFORCE_SECURE.
+(`OSDP_NOTIFICATION_PD_STATUS`), or goes offline under ENFORCE_SECURE or if it
+already ran a secure channel since the CP was set up.
 
 To move to the other key without restarting the CP, disable the PD with
 `osdp_cp_disable_pd()`, wait for `osdp_cp_is_pd_enabled()` to return false,

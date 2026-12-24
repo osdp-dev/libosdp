@@ -804,25 +804,13 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 	len -= 1;
 	in_order = osdp_sc_accept_command(pd, pd->cmd_id);
 
-	if ((is_enforce_secure(pd) || sc_was_established(pd)) &&
-	    !sc_is_active(pd)) {
-		/**
-		 * Only CMD_ID, CMD_CAP and SC handshake commands (CMD_CHLNG
-		 * and CMD_SCRYPT) are allowed when SC is inactive and either
-		 * ENFORCE_SECURE was requested or a session on the real SCBK
-		 * has been up. Any device on the bus can end a session without
-		 * the key -- a sequence-0 restart or a bad MAC both do (v2.2
-		 * D.1.2) -- so a PD that ran plaintext after one would be
-		 * downgraded by a single frame. NAK 0x06 is the spec's
-		 * "encrypted communication is required".
-		 */
-		if (pd->cmd_id != CMD_ID && pd->cmd_id != CMD_CAP &&
-		    pd->cmd_id != CMD_CHLNG && pd->cmd_id != CMD_SCRYPT) {
-			LOG_ERR("CMD: %s(%02x) needs a secure channel",
-				osdp_cmd_name(pd->cmd_id), pd->cmd_id);
-			pd->nak_code = OSDP_PD_NAK_SC_COND;
-			return OSDP_PD_ERR_REPLY;
-		}
+	if (sc_is_missing(pd) && !cmd_is_allowed_without_sc(pd->cmd_id)) {
+		/* NAK 0x06 is the spec's "encrypted communication is
+		 * required". */
+		LOG_ERR("CMD: %s(%02x) needs a secure channel",
+			osdp_cmd_name(pd->cmd_id), pd->cmd_id);
+		pd->nak_code = OSDP_PD_NAK_SC_COND;
+		return OSDP_PD_ERR_REPLY;
 	}
 
 	switch (pd->cmd_id) {

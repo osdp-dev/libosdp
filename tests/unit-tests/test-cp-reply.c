@@ -480,6 +480,122 @@ static bool scbkd_is_tried_in_install_mode(void)
 	return cpr_end(ok);
 }
 
+/* Bring a PD online in a secure channel on the SCBK, up to the first command
+ * of the session. */
+static bool cpr_begin_secure(void)
+{
+	struct osdp_pd pd;
+
+	return cpr_begin(cpr_scbk, 0) && cpr_identify(true) == CMD_CHLNG &&
+	       cpr_answer_chlng(&pd, cpr_scbk) == CMD_SCRYPT &&
+	       cpr_answer_scrypt(&pd) == CMD_ACURXSIZE &&
+	       sc_is_active(cpr_pd());
+}
+
+static uint8_t cpr_answer_nak(void)
+{
+	const uint8_t code = OSDP_PD_NAK_SC_UNSUP;
+
+	return cpr_answer(0, REPLY_NAK, &code, 1);
+}
+
+/* v2.2 section D.1.3 has the ACU redo a handshake that fails. A PD that never
+ * had a session may do without one; one that did has no reason to. */
+static bool secured_pd_failing_chlng_goes_offline(void)
+{
+	bool ok = cpr_begin_secure();
+
+	/* An unMAC'd reply ends the session */
+	ok = ok && cpr_answer(0, REPLY_ACK, NULL, 0) == CMD_CHLNG &&
+	     cpr_answer_nak() == 0;
+	return cpr_end(ok);
+}
+
+static bool secured_pd_failing_scrypt_goes_offline(void)
+{
+	struct osdp_pd pd;
+	bool ok = cpr_begin_secure();
+
+	ok = ok && cpr_answer(0, REPLY_ACK, NULL, 0) == CMD_CHLNG &&
+	     cpr_answer_chlng(&pd, cpr_scbk) == CMD_SCRYPT &&
+	     cpr_answer_nak() == 0;
+	return cpr_end(ok);
+}
+
+static bool secured_pd_dropping_the_capability_goes_offline(void)
+{
+	bool ok = cpr_begin_secure();
+
+	/* Disabling waits for the command on the wire to be answered */
+	ok = ok && osdp_cp_disable_pd(g_cpr.ctx, 0) == 0 &&
+	     cpr_answer(0, REPLY_ACK, NULL, 0) == 0 &&
+	     osdp_cp_enable_pd(g_cpr.ctx, 0) == 0 &&
+	     cpr_next_command() == CMD_ID && cpr_identify(false) == 0;
+	return cpr_end(ok);
+}
+
+static bool unsecured_pd_failing_chlng_stays_online(void)
+{
+	bool ok = cpr_begin(cpr_scbk, 0) && cpr_identify(true) == CMD_CHLNG &&
+		  cpr_answer_nak() == CMD_ACURXSIZE;
+
+	return cpr_end(ok);
+}
+
+/* However the session was lost, nothing but a handshake may follow it. */
+static bool secured_pd_without_a_session_is_challenged(void)
+{
+	bool ok = cpr_begin_secure();
+
+	if (ok) {
+		osdp_phy_state_reset(cpr_pd(), false);
+		sc_deactivate(cpr_pd());
+		/* Not due for the periodic retry */
+		cpr_pd()->sc_tstamp = osdp_millis_now();
+	}
+	return cpr_end(ok && cpr_next_command() == CMD_CHLNG);
+}
+
+/* Nor may the command on the wire be repeated outside the session it was
+ * first sent in. */
+static bool command_is_not_retried_without_its_session(void)
+{
+	bool ok = cpr_begin_secure();
+	uint8_t next = 0;
+	int i;
+
+	if (ok) {
+		sc_deactivate(cpr_pd());
+		cpr_pd()->sc_tstamp = osdp_millis_now();
+	}
+	/* The reply has to time out first */
+	for (i = 0; ok && i < 10 && next == 0; i++) {
+		next = cpr_next_command();
+	}
+	return cpr_end(ok && next == CMD_CHLNG);
+}
+
+/* A command queued meanwhile waits for the session, and goes out in it. */
+static bool enforce_secure_raised_online_starts_a_session(void)
+{
+	struct osdp_cmd cmd = {
+		.id = OSDP_CMD_BUZZER,
+		.buzzer = { .control_code = 1, .on_count = 1, .rep_count = 1 },
+	};
+	struct osdp_pd pd;
+	bool ok = cpr_begin(cpr_scbk, 0) && cpr_identify(true) == CMD_CHLNG &&
+		  cpr_answer_nak() == CMD_ACURXSIZE &&
+		  osdp_cp_modify_flag(g_cpr.ctx, 0, OSDP_FLAG_ENFORCE_SECURE,
+				      true) == 0 &&
+		  osdp_cp_submit_command(g_cpr.ctx, 0, &cmd) == 0;
+
+	ok = ok && cpr_answer(0, REPLY_ACK, NULL, 0) == CMD_CHLNG &&
+	     g_cpr.completions == 0 &&
+	     cpr_answer_chlng(&pd, cpr_scbk) == CMD_SCRYPT &&
+	     cpr_answer_scrypt(&pd) == CMD_BUZ && sc_is_active(cpr_pd());
+	return cpr_end(ok);
+}
+
 void run_cp_reply_tests(struct test *t)
 {
 	printf("\nStarting CP reply tests\n");
@@ -517,4 +633,18 @@ void run_cp_reply_tests(struct test *t)
 		  scbkd_is_not_tried_outside_install_mode());
 	TEST_CASE(t, "scbkd_is_tried_in_install_mode",
 		  scbkd_is_tried_in_install_mode());
+	TEST_CASE(t, "secured_pd_failing_chlng_goes_offline",
+		  secured_pd_failing_chlng_goes_offline());
+	TEST_CASE(t, "secured_pd_failing_scrypt_goes_offline",
+		  secured_pd_failing_scrypt_goes_offline());
+	TEST_CASE(t, "secured_pd_dropping_the_capability_goes_offline",
+		  secured_pd_dropping_the_capability_goes_offline());
+	TEST_CASE(t, "unsecured_pd_failing_chlng_stays_online",
+		  unsecured_pd_failing_chlng_stays_online());
+	TEST_CASE(t, "secured_pd_without_a_session_is_challenged",
+		  secured_pd_without_a_session_is_challenged());
+	TEST_CASE(t, "command_is_not_retried_without_its_session",
+		  command_is_not_retried_without_its_session());
+	TEST_CASE(t, "enforce_secure_raised_online_starts_a_session",
+		  enforce_secure_raised_online_starts_a_session());
 }
