@@ -37,17 +37,22 @@ extern "C" {
 #define OSDP_FLAG_ENFORCE_SECURE 0x00010000
 
 /**
- * @brief When set, the PD would allow one session of secure channel to be
- * setup with SCBK-D.
+ * @brief When set, allow one session of secure channel to be setup with
+ * SCBK-D, so that the CP can give the PD its SCBK. Both the CP and the PD need
+ * this flag, and both leave the mode after a successful osdp_KEYSET.
  *
- * This is the only way to permit SCBK-D on a PD. A PD set up without an SCBK
- * and without this flag runs with the secure channel disabled; it advertises
- * no communication security and rejects every secure message.
+ * This is the only way to permit SCBK-D. A PD set up without an SCBK and
+ * without this flag runs with the secure channel disabled; it advertises no
+ * communication security and rejects every secure message. A CP set up without
+ * this flag never tries SCBK-D. A CP with it does so when the PD fails a
+ * handshake on the SCBK in @ref osdp_pd_info_t, and then sends the PD that
+ * SCBK.
  *
- * @note In this mode, the PD is in a vulnerable state, the application is
- * responsible for making sure that the device enters this mode only during
- * controlled/provisioning-time environments. It cannot be combined with
- * @ref OSDP_FLAG_ENFORCE_SECURE; setup fails if both are set.
+ * @note In this mode, the device is in a vulnerable state: a CP hands the SCBK
+ * to whatever answers. The application is responsible for making sure that the
+ * device enters this mode only during controlled/provisioning-time
+ * environments. It cannot be combined with @ref OSDP_FLAG_ENFORCE_SECURE;
+ * setup fails if both are set.
  */
 #define OSDP_FLAG_INSTALL_MODE 0x00020000
 

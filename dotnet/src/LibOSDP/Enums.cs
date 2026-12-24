@@ -12,7 +12,7 @@ public enum OsdpFlags : uint
     None = 0,
     /// <summary>Only allow communication in a secure channel.</summary>
     EnforceSecure = 0x0001_0000,
-    /// <summary>Let a keyless PD bring up the secure channel on SCBK-D so a CP can provision its key.</summary>
+    /// <summary>Let the secure channel come up on SCBK-D so a CP can provision a keyless PD. Both sides need it.</summary>
     InstallMode = 0x0002_0000,
     /// <summary>Discard unsolicited replies from the PD.</summary>
     IgnoreUnsolicited = 0x0004_0000,

@@ -375,6 +375,68 @@ static bool unset_baud_rate_still_polls(void)
 	return cpr_end(ok);
 }
 
+/* Answer the CP's CHLNG and SCRYPT as a PD holding `scbk` (NULL for SCBK-D)
+ * would. `pd` keeps the PD's side of the handshake. */
+static uint8_t cpr_answer_chlng(struct osdp_pd *pd, const uint8_t *scbk)
+{
+	uint8_t ccrypt[REPLY_CCRYPT_DATA_LEN];
+
+	memset(pd, 0, sizeof(*pd));
+	SET_FLAG(pd, PD_FLAG_PD_MODE);
+	if (scbk) {
+		memcpy(pd->sc.scbk, scbk, 16);
+	} else {
+		SET_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
+	}
+	memcpy(pd->sc.cp_random, g_cpr.tx + cpr_tx_cmd_off() + 1, 8);
+	memset(pd->sc.pd_random, 0x5a, 8);
+	osdp_compute_session_keys(pd);
+	osdp_compute_pd_cryptogram(pd);
+	memcpy(ccrypt, pd->sc.pd_client_uid, 8);
+	memcpy(ccrypt + 8, pd->sc.pd_random, 8);
+	memcpy(ccrypt + 16, pd->sc.pd_cryptogram, 16);
+	return cpr_answer(SCS_12, REPLY_CCRYPT, ccrypt, sizeof(ccrypt));
+}
+
+static uint8_t cpr_answer_scrypt(struct osdp_pd *pd)
+{
+	memcpy(pd->sc.cp_cryptogram, g_cpr.tx + cpr_tx_cmd_off() + 1, 16);
+	osdp_compute_rmac_i(pd);
+	return cpr_answer(SCS_14, REPLY_RMAC_I, pd->sc.r_mac, 16);
+}
+
+/* The key selector of the CHLNG on the wire: 0 for SCBK-D, 1 for the SCBK. */
+static uint8_t cpr_chlng_key(void)
+{
+	return g_cpr.tx[cpr_tx_cmd_off() - 1];
+}
+
+/* SCBK-D is for install mode only (v2.2 section D.8). */
+static bool scbkd_is_not_tried_outside_install_mode(void)
+{
+	struct osdp_pd pd;
+	bool ok;
+
+	ok = cpr_begin(cpr_scbk, 0) && cpr_identify(true) == CMD_CHLNG &&
+	     cpr_chlng_key() == 1 &&
+	     cpr_answer_chlng(&pd, NULL) == CMD_ACURXSIZE &&
+	     !sc_is_active(cpr_pd());
+	return cpr_end(ok);
+}
+
+static bool scbkd_is_tried_in_install_mode(void)
+{
+	struct osdp_pd pd;
+	bool ok;
+
+	ok = cpr_begin(cpr_scbk, OSDP_FLAG_INSTALL_MODE) &&
+	     cpr_identify(true) == CMD_CHLNG && cpr_chlng_key() == 1 &&
+	     cpr_answer_chlng(&pd, NULL) == CMD_CHLNG && cpr_chlng_key() == 0 &&
+	     cpr_answer_chlng(&pd, NULL) == CMD_SCRYPT &&
+	     cpr_answer_scrypt(&pd) == CMD_KEYSET;
+	return cpr_end(ok);
+}
+
 void run_cp_reply_tests(struct test *t)
 {
 	printf("\nStarting CP reply tests\n");
@@ -404,4 +466,8 @@ void run_cp_reply_tests(struct test *t)
 		  unsolicited_poll_reply_is_ignored(REPLY_COM));
 	TEST_CASE(t, "unsolicited_unknown_reply_is_ignored",
 		  unsolicited_poll_reply_is_ignored(0xAF));
+	TEST_CASE(t, "scbkd_is_not_tried_outside_install_mode",
+		  scbkd_is_not_tried_outside_install_mode());
+	TEST_CASE(t, "scbkd_is_tried_in_install_mode",
+		  scbkd_is_tried_in_install_mode());
 }

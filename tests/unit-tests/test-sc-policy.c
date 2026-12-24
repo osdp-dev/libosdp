@@ -1112,13 +1112,14 @@ static bool setup_rejects_contradictory_security(void)
 }
 
 /*
- * A failed challenge normally means "try SCBK-D, the PD may be in install
- * mode". Once a PD has answered on the configured key that inference is
- * wrong and dangerous: an attacker who fails one handshake would get a
- * session on a published key, and the CP would then hand it the real SCBK.
+ * In install mode, a failed challenge means "try SCBK-D, the PD may be in
+ * install mode too". Once a PD has answered on the configured key that
+ * inference is wrong and dangerous: an attacker who fails one handshake would
+ * get a session on a published key, and the CP would then hand it the real
+ * SCBK.
  */
 static enum osdp_cp_state_e chlng_failure_state(bool established,
-						bool enforce_secure)
+						uint32_t mode_flag)
 {
 	struct osdp_pd pd;
 
@@ -1127,26 +1128,29 @@ static enum osdp_cp_state_e chlng_failure_state(bool established,
 	if (established) {
 		SET_FLAG(&pd, PD_FLAG_SC_ESTABLISHED);
 	}
-	if (enforce_secure) {
-		SET_FLAG(&pd, PD_FLAG_ENFORCE_SECURE);
-	}
+	SET_FLAG(&pd, mode_flag);
 	return test_get_next_err_state(&pd);
 }
 
-static bool first_chlng_failure_tries_scbkd(void)
+static bool only_install_mode_falls_back_to_scbkd(void)
 {
-	return chlng_failure_state(false, false) == OSDP_CP_STATE_SC_CHLNG;
+	return chlng_failure_state(false, PD_FLAG_INSTALL_MODE) ==
+		       OSDP_CP_STATE_SC_CHLNG &&
+	       chlng_failure_state(false, 0) == OSDP_CP_STATE_ONLINE;
 }
 
 static bool established_pd_never_falls_back_to_scbkd(void)
 {
-	return chlng_failure_state(true, false) == OSDP_CP_STATE_ONLINE;
+	return chlng_failure_state(true, PD_FLAG_INSTALL_MODE) !=
+	       OSDP_CP_STATE_SC_CHLNG;
 }
 
 static bool enforce_secure_still_wins_over_the_latch(void)
 {
-	return chlng_failure_state(true, true) == OSDP_CP_STATE_OFFLINE &&
-	       chlng_failure_state(false, true) == OSDP_CP_STATE_OFFLINE;
+	return chlng_failure_state(true, PD_FLAG_ENFORCE_SECURE) ==
+		       OSDP_CP_STATE_OFFLINE &&
+	       chlng_failure_state(false, PD_FLAG_ENFORCE_SECURE) ==
+		       OSDP_CP_STATE_OFFLINE;
 }
 
 static osdp_t *scp_cp_setup(const uint8_t *scbk, uint32_t flags)
@@ -1332,8 +1336,8 @@ void run_sc_policy_tests(struct test *t)
 		  set_capabilities_is_refused_after_refresh());
 	TEST_CASE(t, "setup_rejects_contradictory_security",
 		  setup_rejects_contradictory_security());
-	TEST_CASE(t, "first_chlng_failure_tries_scbkd",
-		  first_chlng_failure_tries_scbkd());
+	TEST_CASE(t, "only_install_mode_falls_back_to_scbkd",
+		  only_install_mode_falls_back_to_scbkd());
 	TEST_CASE(t, "established_pd_never_falls_back_to_scbkd",
 		  established_pd_never_falls_back_to_scbkd());
 	TEST_CASE(t, "enforce_secure_still_wins_over_the_latch",

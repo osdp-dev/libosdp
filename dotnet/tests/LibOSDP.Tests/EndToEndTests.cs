@@ -465,7 +465,7 @@ public sealed class EndToEndNotificationTests
             Transport = transport,
             Capabilities = E2E.Capabilities,
             CpKey = BusOptions.Secure().CpKey,
-            CpFlags = OsdpFlags.EnableNotification,
+            CpFlags = OsdpFlags.InstallMode | OsdpFlags.EnableNotification,
             PdFlags = OsdpFlags.InstallMode | OsdpFlags.EnableNotification,
         };
         await using var bus = await Bus.StartAsync(options);

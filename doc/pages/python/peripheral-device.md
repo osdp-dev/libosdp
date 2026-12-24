@@ -108,7 +108,7 @@ advertises no communication security and the link runs in plain text. Pass a
 16-byte `scbk` to fix the key ahead of time.
 
 To let a CP provision the key instead, pass `flags=[LibFlag.InstallMode]`
-alongside `scbk=None`. The PD then brings the channel up on the well-known
+alongside `scbk=None`, and set the same flag on the CP. The PD then brings the channel up on the well-known
 SCBK-Default just long enough to receive a real key, and leaves install mode
 once it has one. This is a provisioning-time mode — see
 [Secure Channel](/libosdp/secure-channel) for the full keying model.

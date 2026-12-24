@@ -413,14 +413,14 @@ static void stg_reset_records(void)
  * A pd_staged key is staged in the PD before it first runs: a PD that took
  * a KEYSET and is still up while the CP restarted.
  */
-static int stg_start_ext(uint32_t pd_flags, const uint8_t *cp_main,
+static int stg_start_ext(uint32_t flags, const uint8_t *cp_main,
 			 const uint8_t *pd_main, const uint8_t *pd_staged)
 {
 	stg_stop();
 	stg_reset_records();
 	if (test_setup_devices_keys(g_stg.t, &g_stg.cp_ctx, &g_stg.pd_ctx,
-				    OSDP_FLAG_ENABLE_NOTIFICATION, pd_flags,
-				    cp_main, pd_main)) {
+				    OSDP_FLAG_ENABLE_NOTIFICATION | flags,
+				    flags, cp_main, pd_main)) {
 		printf(SUB_1 "Failed to setup devices!\n");
 		g_stg.cp_ctx = g_stg.pd_ctx = NULL;
 		return -1;
@@ -850,8 +850,10 @@ static bool stg_install_k2(const uint8_t *pd_main, const uint8_t *pd_staged)
 	 * KEYSET, and K2 is the only real key the CP has. */
 	if (!stg_wait_for_secure_online(10))
 		return false;
+	/* A successful KEYSET ends install mode on both (v2.2 section D.8) */
 	return stg_log_is(expect, ARRAY_SIZEOF(expect)) &&
-	       stg_settled_on(stg_pd(), K2);
+	       stg_settled_on(stg_pd(), K2) && !is_install_mode(stg_pd()) &&
+	       !is_install_mode(stg_cp_pd());
 }
 
 static bool install_mode_keyset_commits_directly(struct test *t)

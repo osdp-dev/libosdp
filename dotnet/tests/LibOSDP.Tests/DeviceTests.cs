@@ -29,6 +29,7 @@ public sealed class DeviceTests
         var options = new BusOptions
         {
             CpKey = BusOptions.Secure().CpKey,
+            CpFlags = OsdpFlags.InstallMode,
             PdFlags = OsdpFlags.InstallMode,
         };
         await using var bus = await Bus.StartAsync(options);

@@ -40,7 +40,8 @@ def test_install_mode_set_scbk(utils):
     pd_addr = 101
     pd = utils.create_pd(PDInfo(pd_addr, f1, flags=[ LibFlag.InstallMode ]))
     cp = utils.create_cp([
-        PDInfo(pd_addr, f2, scbk=utils.ks.new_key('install-mode-pd'))
+        PDInfo(pd_addr, f2, scbk=utils.ks.new_key('install-mode-pd'),
+               flags=[ LibFlag.InstallMode ])
      ])
     assert cp.sc_wait_all()
     # An install-mode PD still advertises AES128, unlike a keyless one.

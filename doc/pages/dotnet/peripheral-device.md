@@ -124,7 +124,7 @@ advertises no communication security and the link runs in plain text. Set a
 16-byte `Scbk` to fix the key ahead of time.
 
 To let a CP provision the key instead, set `Flags = OsdpFlags.InstallMode`
-and leave `Scbk` unset. The PD then brings the channel up on the well-known
+and leave `Scbk` unset, and set the same flag on the CP. The PD then brings the channel up on the well-known
 SCBK-Default just long enough to receive a real key from the CP, and leaves
 install mode once it has one. This is a provisioning-time mode — see
 [Install Mode](/libosdp/secure-channel#install-mode) for the full keying

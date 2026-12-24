@@ -38,14 +38,14 @@ data.
 
 This process works if both the CP and PD have the same SCBK. If there is a
 mismatch, the CP will fail to verify the PD's authenticity when it receives
-`REPLY_CCRYPT`. At that point, LibOSDP will try a new SC handshake with
-SCBK-Default to check if the PD is in install-mode. If that also fails, the
-CP goes online without a secure session and retries every 10 minutes.
+`REPLY_CCRYPT`. The CP then goes online without a secure session and retries
+every 10 minutes.
 
-The SCBK-Default retry happens **only for a PD that has never completed a
-handshake on its real SCBK**. Once one has, that fallback is closed for the
-rest of the CP's lifetime — see [After the first secure
-session](#after-the-first-secure-session).
+A CP set up in [install mode](#install-mode) first tries a new SC handshake
+with SCBK-Default, in case the PD is in install mode too. It does so **only for
+a PD that has never completed a handshake on its real SCBK**. Once one has,
+that fallback is closed for the rest of the CP's lifetime — see [After the
+first secure session](#after-the-first-secure-session).
 
 > **Note:** This is the default behavior. With ENFORCE_SECURE enabled, the
 > behavior changes (see below).
@@ -72,19 +72,23 @@ The one exception is a PD that also passes `OSDP_FLAG_INSTALL_MODE`; see
 
 ## Install Mode
 
-Install mode is a provisioning-time, insecure mode that instructs the PD to
-use SCBK-Default (a hardcoded key defined by OSDP) and allows the CP to set a
-new SCBK. Once the PD receives a new SCBK, it automatically exits install mode,
-preventing another SCBK key set.
+Install mode is a provisioning-time, insecure mode in which the CP and the PD
+may use SCBK-Default (a hardcoded key defined by OSDP) so that the CP can set a
+new SCBK. Once the PD has accepted the new SCBK, both sides automatically exit
+install mode, preventing another SCBK key set.
 
 Enable install mode by passing `OSDP_FLAG_INSTALL_MODE` in
-`osdp_pd_info_t::flags`. **Do not pass this flag during normal operation.**
+`osdp_pd_info_t::flags` **on both the CP and the PD**. The CP also needs the
+SCBK to provision, in `osdp_pd_info_t::scbk`. **Do not pass this flag during
+normal operation:** an install-mode CP sends that SCBK to any device that
+answers on SCBK-Default.
 
-Passing the flag is the **only** way to permit SCBK-Default on a PD. Omitting
-an SCBK does not imply install mode; a keyless PD without the flag refuses the
-secure channel entirely. This matches OSDP v2.2 §D.8, which requires the PD to
-have "an installer accessible selection ... that, while enabled, would enable
-the SCBK-D based connection".
+Passing the flag is the **only** way to permit SCBK-Default. Omitting an SCBK
+does not imply install mode; a keyless PD without the flag refuses the secure
+channel entirely, and a CP without the flag never tries SCBK-Default. This
+matches OSDP v2.2 §D.8, which makes install mode a setting of the CP as well as
+"an installer accessible selection" on the PD, and has both clear it after a
+successful `osdp_KEYSET`.
 
 `OSDP_FLAG_INSTALL_MODE` and `OSDP_FLAG_ENFORCE_SECURE` cannot be combined —
 one exists to permit SCBK-Default and the other to forbid it. Setting both
@@ -241,9 +245,8 @@ wait.
 
 The secure channel coming up is reported by `OSDP_NOTIFICATION_SC_STATUS`
 (with `OSDP_FLAG_ENABLE_NOTIFICATION`) or `osdp_get_sc_status_mask()`. A
-handshake that fails on the wrong key is followed by one SCBK-Default attempt,
-which a PD outside install mode answers on its current key; the error it logs
-is expected here. The PD then comes online without a secure channel
+handshake that fails on the wrong key logs an error, which is expected here.
+The PD then comes online without a secure channel
 (`OSDP_NOTIFICATION_PD_STATUS`), or goes offline under ENFORCE_SECURE.
 
 To move to the other key without restarting the CP, disable the PD with

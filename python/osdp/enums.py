@@ -74,8 +74,9 @@ class LibFlag(IntFlag):
     """Only allow communication in secure channel."""
 
     InstallMode = _sys.FLAG_INSTALL_MODE
-    """Allow a keyless PD to bring up the secure channel on SCBK-D so the CP
-    can provision it. Without this flag a keyless PD refuses OSDP-SC."""
+    """Allow the secure channel to come up on SCBK-D so the CP can provision a
+    keyless PD. Both sides need it: without this flag a keyless PD refuses
+    OSDP-SC, and a CP never tries SCBK-D."""
 
     IgnoreUnsolicited = _sys.FLAG_IGN_UNSOLICITED
     """Discard unsolicited replies from the PD."""

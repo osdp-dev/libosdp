@@ -1954,10 +1954,12 @@ static void notify_sc_status(struct osdp_pd *pd)
  * A KEYSET on SCBK-D is the CP's own, carrying its main key, which the PD
  * commits directly. Any other was staged at submit and stays staged: both
  * sides keep their main keys and a new session tries the staged one.
+ * Either way install mode has served its purpose (v2.2 section D.8).
  */
 static void cp_keyset_complete(struct osdp_pd *pd)
 {
 	CLEAR_FLAG(pd, PD_FLAG_SC_USE_SCBKD);
+	CLEAR_FLAG(pd, PD_FLAG_INSTALL_MODE);
 	sc_deactivate(pd);
 	notify_sc_status(pd);
 	if (cp_is_online(pd)) {
@@ -2118,7 +2120,8 @@ static enum osdp_cp_state_e get_next_err_state(struct osdp_pd *pd)
 		if (is_enforce_secure(pd)) {
 			return OSDP_CP_STATE_OFFLINE;
 		}
-		if (!sc_use_scbkd(pd) && !sc_was_established(pd)) {
+		if (is_install_mode(pd) && !sc_use_scbkd(pd) &&
+		    !sc_was_established(pd)) {
 			/* Self-transition: retry the handshake with SCBK-D */
 			return OSDP_CP_STATE_SC_CHLNG;
 		}
