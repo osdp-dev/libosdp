@@ -516,6 +516,7 @@ enum osdp_cp_phy_state_e {
 	OSDP_CP_PHY_STATE_RETRY_CMD,
 	OSDP_CP_PHY_STATE_DONE,
 	OSDP_CP_PHY_STATE_ERR,
+	OSDP_CP_PHY_STATE_UNSENT, /* the command could not be built */
 };
 
 enum osdp_cp_state_e {

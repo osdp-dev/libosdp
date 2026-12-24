@@ -1457,6 +1457,7 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 		ret = OSDP_CP_ERR_NONE;
 		break;
 	case OSDP_CP_PHY_STATE_ERR:
+	case OSDP_CP_PHY_STATE_UNSENT:
 		ret = OSDP_CP_ERR_GENERIC;
 		break;
 	case OSDP_CP_PHY_STATE_WAIT:
@@ -1482,10 +1483,14 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 	}
 		__fallthrough;
 	case OSDP_CP_PHY_STATE_SEND_CMD:
+		/* Until this command is answered, there is no reply to judge
+		 * it by; the last one belongs to the command before. */
+		pd->reply_id = REPLY_INVALID;
 		if (cp_build_packet(pd)) {
 			LOG_ERR("Failed to build packet for CMD: %s(%02x)",
 				osdp_cmd_name(pd->cmd_id), pd->cmd_id);
-			goto error;
+			pd->phy_state = OSDP_CP_PHY_STATE_UNSENT;
+			return OSDP_CP_ERR_GENERIC;
 		}
 		pd->phy_state = OSDP_CP_PHY_STATE_SEND_CMD_WAIT;
 		__fallthrough;
@@ -1507,7 +1512,6 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 		/* Before the reset below, which clears packet_buf_len. */
 		pd->resp_timeout_ms = OSDP_RESP_TOUT_MS + cp_calculate_transmit_time(pd);
 		osdp_phy_state_reset(pd, false);
-		pd->reply_id = REPLY_INVALID;
 		pd->phy_state = OSDP_CP_PHY_STATE_REPLY_WAIT;
 		pd->phy_tstamp = osdp_millis_now();
 		break;
@@ -2487,12 +2491,18 @@ static bool cp_nak_code_is_app_level(uint8_t nak_code)
  * This can only happen for a command the app asked for, and only
  * when the PD answered us; a timeout or a malformed reply is always a hard
  * failure, as is an unexpected (if well formed) reply, which means the PD has
- * lost track of the exchange.
+ * lost track of the exchange. A command that never went out is as good as
+ * declined: it says nothing about the link.
  */
 static bool cp_cmd_failure_is_soft(struct osdp_pd *pd)
 {
-	if (!cp_is_online(pd) || pd->phy_state != OSDP_CP_PHY_STATE_DONE ||
-	    !cp_cmd_is_app_owned(pd)) {
+	if (!cp_is_online(pd) || !cp_cmd_is_app_owned(pd)) {
+		return false;
+	}
+	if (pd->phy_state == OSDP_CP_PHY_STATE_UNSENT) {
+		return true;
+	}
+	if (pd->phy_state != OSDP_CP_PHY_STATE_DONE) {
 		return false;
 	}
 
@@ -2575,6 +2585,7 @@ static void state_update(struct osdp_pd *pd)
 		}
 		break;
 	case OSDP_CP_PHY_STATE_ERR:
+	case OSDP_CP_PHY_STATE_UNSENT:
 		err = OSDP_CP_ERR_GENERIC;
 		__fallthrough;
 	case OSDP_CP_PHY_STATE_DONE:

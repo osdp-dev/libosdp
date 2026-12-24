@@ -40,6 +40,9 @@ static struct {
 	uint8_t tx[CPR_BUF_MAX];
 	int tx_len;
 	int card_reads;
+	int completions;
+	enum osdp_completion_status status; /* of the last completion */
+	int send_error; /* what the next send returns, if not 0 */
 } g_cpr;
 
 static uint32_t g_cpr_baud_rate = CPR_BAUD;
@@ -47,6 +50,9 @@ static uint32_t g_cpr_baud_rate = CPR_BAUD;
 static int cpr_send(void *data, uint8_t *buf, int len)
 {
 	ARG_UNUSED(data);
+	if (g_cpr.send_error) {
+		return g_cpr.send_error;
+	}
 	if (len > CPR_BUF_MAX) {
 		return -1;
 	}
@@ -104,7 +110,8 @@ static void cpr_completion_cb(void *arg, int pd, struct osdp_cmd *cmd,
 	ARG_UNUSED(arg);
 	ARG_UNUSED(pd);
 	ARG_UNUSED(cmd);
-	ARG_UNUSED(status);
+	g_cpr.completions++;
+	g_cpr.status = status;
 }
 
 static struct osdp_pd *cpr_pd(void)
@@ -375,6 +382,42 @@ static bool unset_baud_rate_still_polls(void)
 	return cpr_end(ok);
 }
 
+/* The reply to the command before says nothing about one that never went out:
+ * it failed, though with nothing wrong on the link. */
+static bool command_that_cannot_be_built_fails(void)
+{
+	struct osdp_cmd cmd = {
+		.id = OSDP_CMD_BIOMATCH,
+		.biomatch = { .length = OSDP_CMD_BIOMATCH_MAX_TEMPLATE_LEN },
+	};
+	bool ok = cpr_begin_online(0) &&
+		  osdp_cp_submit_command(g_cpr.ctx, 0, &cmd) == 0;
+
+	/* The least a PD may have, which such a template does not fit */
+	cpr_pd()->peer_rx_size = 128;
+	ok = ok && cpr_answer(0, REPLY_ACK, NULL, 0) == CMD_POLL &&
+	     g_cpr.completions == 1 &&
+	     g_cpr.status == OSDP_COMPLETION_FAILED;
+	return cpr_end(ok);
+}
+
+static bool command_the_channel_refuses_fails(void)
+{
+	struct osdp_cmd cmd = {
+		.id = OSDP_CMD_BUZZER,
+		.buzzer = { .control_code = 1, .on_count = 1, .rep_count = 1 },
+	};
+	bool ok = cpr_begin_online(0) &&
+		  osdp_cp_submit_command(g_cpr.ctx, 0, &cmd) == 0;
+
+	g_cpr.send_error = -1;
+	ok = ok && cpr_answer(0, REPLY_ACK, NULL, 0) == 0 &&
+	     g_cpr.completions == 1 &&
+	     g_cpr.status == OSDP_COMPLETION_FAILED &&
+	     cpr_pd()->state == OSDP_CP_STATE_OFFLINE;
+	return cpr_end(ok);
+}
+
 /* Answer the CP's CHLNG and SCRYPT as a PD holding `scbk` (NULL for SCBK-D)
  * would. `pd` keeps the PD's side of the handshake. */
 static uint8_t cpr_answer_chlng(struct osdp_pd *pd, const uint8_t *scbk)
@@ -466,6 +509,10 @@ void run_cp_reply_tests(struct test *t)
 		  unsolicited_poll_reply_is_ignored(REPLY_COM));
 	TEST_CASE(t, "unsolicited_unknown_reply_is_ignored",
 		  unsolicited_poll_reply_is_ignored(0xAF));
+	TEST_CASE(t, "command_that_cannot_be_built_fails",
+		  command_that_cannot_be_built_fails());
+	TEST_CASE(t, "command_the_channel_refuses_fails",
+		  command_the_channel_refuses_fails());
 	TEST_CASE(t, "scbkd_is_not_tried_outside_install_mode",
 		  scbkd_is_not_tried_outside_install_mode());
 	TEST_CASE(t, "scbkd_is_tried_in_install_mode",
