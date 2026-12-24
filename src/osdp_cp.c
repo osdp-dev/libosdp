@@ -1120,6 +1120,90 @@ out:
 	return rc;
 }
 
+/* The replies that answer each command, by ID alone. */
+static bool cp_reply_answers_cmd(int cmd_id, int reply_id)
+{
+	switch (cmd_id) {
+	case CMD_ID:
+		return reply_id == REPLY_PDID;
+	case CMD_CAP:
+		return reply_id == REPLY_PDCAP;
+	case CMD_CHLNG:
+		return reply_id == REPLY_CCRYPT;
+	case CMD_SCRYPT:
+		return reply_id == REPLY_RMAC_I;
+	default:
+		break;
+	}
+
+	/* An ACK answers all the rest. Where the command asks for data, the PD
+	 * sends that on a later poll. */
+	if (reply_id == REPLY_ACK) {
+		return true;
+	}
+
+	switch (cmd_id) {
+	case CMD_POLL:
+		return reply_id == REPLY_LSTATR ||
+		       reply_id == REPLY_ISTATR ||
+		       reply_id == REPLY_OSTATR ||
+		       reply_id == REPLY_RSTATR ||
+		       reply_id == REPLY_MFGREP ||
+		       reply_id == REPLY_MFGSTATR ||
+		       reply_id == REPLY_MFGERRR ||
+		       reply_id == REPLY_BIOREADR ||
+		       reply_id == REPLY_BIOMATCHR ||
+		       reply_id == REPLY_PIVDATAR ||
+		       reply_id == REPLY_GENAUTHR ||
+		       reply_id == REPLY_CRAUTHR ||
+		       reply_id == REPLY_RAW ||
+		       reply_id == REPLY_KEYPAD ||
+		       reply_id == REPLY_XRD;
+	case CMD_FILETRANSFER:
+		return reply_id == REPLY_FTSTAT;
+	case CMD_COMSET:
+		return reply_id == REPLY_COM;
+	case CMD_MFG:
+		return reply_id == REPLY_MFGREP ||
+		       reply_id == REPLY_MFGSTATR ||
+		       reply_id == REPLY_MFGERRR;
+	case CMD_BIOREAD:
+		return reply_id == REPLY_BIOREADR;
+	case CMD_BIOMATCH:
+		return reply_id == REPLY_BIOMATCHR;
+	case CMD_PIVDATA:
+		return reply_id == REPLY_PIVDATAR;
+	case CMD_GENAUTH:
+		return reply_id == REPLY_GENAUTHR;
+	case CMD_CRAUTH:
+		return reply_id == REPLY_CRAUTHR;
+	case CMD_LSTAT:
+		return reply_id == REPLY_LSTATR;
+	case CMD_ISTAT:
+		return reply_id == REPLY_ISTATR;
+	case CMD_OSTAT:
+	case CMD_OUT:
+		return reply_id == REPLY_OSTATR;
+	case CMD_RSTAT:
+		return reply_id == REPLY_RSTATR;
+	case CMD_XWR:
+		return reply_id == REPLY_XRD;
+	default:
+		return false;
+	}
+}
+
+/*
+ * Nothing in a reply may be acted on before it passes this: a reply to some
+ * other command is no reply to this one, however well formed. Any command may
+ * be refused or put off; what that means for it is for state_check_reply().
+ */
+static bool cp_reply_is_expected(int cmd_id, int reply_id)
+{
+	return reply_id == REPLY_NAK || reply_id == REPLY_BUSY ||
+	       cp_reply_answers_cmd(cmd_id, reply_id);
+}
+
 static int cp_process_reply(struct osdp_pd *pd)
 {
 	bool sc_was_active = sc_is_active(pd);
@@ -1198,6 +1282,21 @@ static int cp_process_reply(struct osdp_pd *pd)
 	 * RMAC_I (SCS_14) or a plaintext BUSY. */
 	if (ISSET_FLAG(pd, PD_FLAG_PKT_SC_VERIFIED)) {
 		cp_settle_staged_scbk(pd);
+	}
+
+	if (!cp_reply_is_expected(pd->cmd_id, buf[0])) {
+		if (pd->cmd_id == CMD_POLL &&
+		    is_ignore_unsolicited_messages(pd)) {
+			LOG_DBG("Ignoring unsolicited REPLY: %s(%02x)",
+				osdp_reply_name(buf[0]), buf[0]);
+			pd->reply_id = buf[0];
+			return OSDP_CP_ERR_NONE;
+		}
+		LOG_ERR("Unexpected REPLY: %s(%02x) for CMD: %s(%02x)",
+			osdp_reply_name(buf[0]), buf[0],
+			osdp_cmd_name(pd->cmd_id), pd->cmd_id);
+		pd->reply_id = REPLY_INVALID;
+		return OSDP_CP_ERR_APP;
 	}
 
 	return cp_decode_response(pd, buf, len);
@@ -1405,9 +1504,7 @@ static int cp_phy_state_update(struct osdp_pd *pd)
 			pd->tstamp = osdp_millis_now();
 			osdp_phy_progress_sequence(pd);
 		}
-		if (rc == OSDP_CP_ERR_NONE || rc == OSDP_CP_ERR_SEQ_NUM ||
-		    (rc == OSDP_CP_ERR_UNKNOWN && pd->cmd_id == CMD_POLL &&
-		     is_ignore_unsolicited_messages(pd))) {
+		if (rc == OSDP_CP_ERR_NONE || rc == OSDP_CP_ERR_SEQ_NUM) {
 			cp_phy_state_done(pd);
 			return OSDP_CP_ERR_NONE;
 		}
@@ -1885,86 +1982,17 @@ static bool cp_check_online_response(struct osdp_pd *pd)
 		return false;
 	}
 
-	/* Check for known poll responses */
-	if (pd->cmd_id == CMD_POLL) {
-		if (pd->reply_id == REPLY_LSTATR ||
-		    pd->reply_id == REPLY_ISTATR ||
-		    pd->reply_id == REPLY_OSTATR ||
-		    pd->reply_id == REPLY_RSTATR ||
-		    pd->reply_id == REPLY_MFGREP ||
-		    pd->reply_id == REPLY_MFGSTATR ||
-		    pd->reply_id == REPLY_MFGERRR ||
-		    pd->reply_id == REPLY_BIOREADR ||
-		    pd->reply_id == REPLY_BIOMATCHR ||
-		    pd->reply_id == REPLY_PIVDATAR ||
-		    pd->reply_id == REPLY_GENAUTHR ||
-		    pd->reply_id == REPLY_CRAUTHR ||
-		    pd->reply_id == REPLY_RAW ||
-		    pd->reply_id == REPLY_KEYPAD ||
-		    pd->reply_id == REPLY_XRD) {
-			/* An XRD with no session behind it was already
-			 * swallowed by the decoder; it is still a valid,
-			 * well-formed poll response. */
-			return true;
-		}
-		return is_ignore_unsolicited_messages(pd);
-	}
-
-	/* Otherwise, we permit only expected responses */
-	switch (pd->cmd_id) {
-	case CMD_FILETRANSFER:
-		return pd->reply_id == REPLY_FTSTAT;
-	case CMD_COMSET:
-		return pd->reply_id == REPLY_COM;
-	case CMD_MFG:
-		/* REPLY_MFGERRR is a valid reply, but it reports that the
-		 * vendor command failed; see the soft-failure handling in
-		 * state_update(). */
-		return pd->reply_id == REPLY_ACK ||
-		       pd->reply_id == REPLY_MFGREP ||
-		       pd->reply_id == REPLY_MFGSTATR;
-	case CMD_BIOREAD:
-		/* ACK when the app defers the scan; the reply then rides out on
-		 * a later poll. */
-		return pd->reply_id == REPLY_ACK ||
-		       pd->reply_id == REPLY_BIOREADR;
-	case CMD_BIOMATCH:
-		return pd->reply_id == REPLY_ACK ||
-		       pd->reply_id == REPLY_BIOMATCHR;
-	case CMD_PIVDATA:
-		/* ACK when the app defers; reply fragments then ride out on
-		 * later polls. */
-		return pd->reply_id == REPLY_ACK ||
-		       pd->reply_id == REPLY_PIVDATAR;
-	case CMD_GENAUTH:
-	case CMD_CRAUTH:
-		/* ACK per command fragment (and when the app defers); the
-		 * first reply fragment may answer the final one inline. */
-		return pd->reply_id == REPLY_ACK ||
-		       (pd->cmd_id == CMD_GENAUTH ?
-				pd->reply_id == REPLY_GENAUTHR :
-				pd->reply_id == REPLY_CRAUTHR);
-	case CMD_LSTAT:
-		return pd->reply_id == REPLY_LSTATR;
-	case CMD_ISTAT:
-		return pd->reply_id == REPLY_ISTATR;
-	case CMD_OSTAT:
-		return pd->reply_id == REPLY_OSTATR;
-	case CMD_OUT:
-		return pd->reply_id == REPLY_OSTATR;
-	case CMD_RSTAT:
-		return pd->reply_id == REPLY_RSTATR;
-	case CMD_XWR:
-		/* An XRD error report is a valid reply, but it says the card
-		 * transaction failed; see the soft-failure handling in
-		 * state_update(). */
-		return pd->reply_id == REPLY_XRD && !pd->trs.reply_error;
-	default:
-		LOG_ERR("Unexpected respose: CMD: %s(%02x) REPLY: %s(%02x)",
-			osdp_cmd_name(pd->cmd_id), pd->cmd_id,
-			osdp_reply_name(pd->reply_id), pd->reply_id);
+	/* These two answer their command by saying it failed; see the
+	 * soft-failure handling in state_update(). */
+	if (pd->cmd_id == CMD_MFG && pd->reply_id == REPLY_MFGERRR) {
 		return false;
 	}
+	if (pd->cmd_id == CMD_XWR && pd->reply_id == REPLY_XRD) {
+		return !pd->trs.reply_error;
+	}
+
+	return cp_reply_answers_cmd(pd->cmd_id, pd->reply_id) ||
+	       (pd->cmd_id == CMD_POLL && is_ignore_unsolicited_messages(pd));
 }
 
 static inline int state_get_cmd(struct osdp_pd *pd)

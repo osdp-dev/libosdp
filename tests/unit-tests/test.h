@@ -440,6 +440,7 @@ int async_runner_start(osdp_t *ctx, void (*fn)(osdp_t *));
 int async_runner_stop(int runner);
 
 void run_cp_fsm_tests(struct test *t);
+void run_cp_reply_tests(struct test *t);
 void run_busy_tests(struct test *t);
 void run_sc_handshake_tests(struct test *t);
 void run_scbk_staging_tests(struct test *t);

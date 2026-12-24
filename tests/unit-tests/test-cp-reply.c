@@ -1,0 +1,336 @@
+/*
+ * Copyright (c) 2026 Siddharth Chandrasekaran <sidcha@osdp.dev>
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file What a CP makes of the replies it gets. The PD here is a script: each
+ * case answers the CP's commands frame by frame, so a reply can be anything,
+ * whether or not a LibOSDP PD would ever send it.
+ */
+
+#include <unistd.h>
+
+#include "test.h"
+
+extern uint16_t test_osdp_compute_crc16(const uint8_t *buf, size_t len);
+
+#define CPR_ADDR 101
+#define CPR_BAUD 9600
+#define CPR_BUF_MAX 256
+
+/* Longer than the CP's poll interval, shorter than its reply timeout. */
+#define CPR_WAIT_MS 150
+
+/* osdp_phy.c keeps PKT_CONTROL_* private */
+#define CPR_CTRL_SQN 0x03
+#define CPR_CTRL_CRC 0x04
+#define CPR_CTRL_SCB 0x08
+
+static const uint8_t cpr_scbk[16] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+};
+
+static struct {
+	osdp_t *ctx;
+	uint8_t rx[CPR_BUF_MAX];
+	int rx_len;
+	uint8_t tx[CPR_BUF_MAX];
+	int tx_len;
+	int card_reads;
+} g_cpr;
+
+static int cpr_send(void *data, uint8_t *buf, int len)
+{
+	ARG_UNUSED(data);
+	if (len > CPR_BUF_MAX) {
+		return -1;
+	}
+	memcpy(g_cpr.tx, buf, len);
+	g_cpr.tx_len = len;
+	return len;
+}
+
+#ifndef OPT_OSDP_RX_ZERO_COPY
+static int cpr_recv(void *data, uint8_t *buf, int max_len)
+{
+	int len = g_cpr.rx_len;
+
+	ARG_UNUSED(data);
+	if (len > max_len) {
+		len = max_len;
+	}
+	memcpy(buf, g_cpr.rx, len);
+	g_cpr.rx_len = 0;
+	return len;
+}
+#else
+static int cpr_recv_pkt(void *data, const uint8_t **buf, int *max_len)
+{
+	ARG_UNUSED(data);
+	if (g_cpr.rx_len == 0) {
+		return -1;
+	}
+	*buf = g_cpr.rx;
+	*max_len = g_cpr.rx_len;
+	return 0;
+}
+
+static void cpr_release_pkt(void *data, const uint8_t *buf)
+{
+	ARG_UNUSED(data);
+	ARG_UNUSED(buf);
+	g_cpr.rx_len = 0;
+}
+#endif /* OPT_OSDP_RX_ZERO_COPY */
+
+static int cpr_event_cb(void *arg, int pd, struct osdp_event *ev)
+{
+	ARG_UNUSED(arg);
+	ARG_UNUSED(pd);
+	if (ev->type == OSDP_EVENT_CARDREAD) {
+		g_cpr.card_reads++;
+	}
+	return 0;
+}
+
+static void cpr_completion_cb(void *arg, int pd, struct osdp_cmd *cmd,
+			      enum osdp_completion_status status)
+{
+	ARG_UNUSED(arg);
+	ARG_UNUSED(pd);
+	ARG_UNUSED(cmd);
+	ARG_UNUSED(status);
+}
+
+static struct osdp_pd *cpr_pd(void)
+{
+	return osdp_to_pd(g_cpr.ctx, 0);
+}
+
+static int cpr_tx_cmd_off(void)
+{
+	return osdp_phy_packet_get_data_offset(cpr_pd(), g_cpr.tx);
+}
+
+/* Refresh the CP until it sends a command; 0 if it stays quiet. */
+static uint8_t cpr_next_command(void)
+{
+	int i;
+
+	g_cpr.tx_len = 0;
+	for (i = 0; i < CPR_WAIT_MS && g_cpr.tx_len == 0; i++) {
+		osdp_cp_refresh(g_cpr.ctx);
+		if (g_cpr.tx_len == 0) {
+			usleep(1000);
+		}
+	}
+	return g_cpr.tx_len ? g_cpr.tx[cpr_tx_cmd_off()] : 0;
+}
+
+/*
+ * Answer the command the CP sent last, under its own sequence number, and
+ * return the command that follows. `scs` is a handshake security block type,
+ * or 0 for a plaintext reply.
+ */
+static uint8_t cpr_answer(uint8_t scs, uint8_t reply_id, const uint8_t *data,
+			  int data_len)
+{
+	int mark = IS_ENABLED(OPT_OSDP_SKIP_MARK_BYTE) ? 0 : 1;
+	int len = 0, pkt_len = 5 + (scs ? 3 : 0) + 1 + data_len + 2;
+	uint8_t *out = g_cpr.rx;
+	uint16_t crc16;
+
+	if (mark) {
+		out[len++] = 0xff;
+	}
+	out[len++] = 0x53;
+	out[len++] = CPR_ADDR | 0x80;
+	out[len++] = pkt_len & 0xff;
+	out[len++] = pkt_len >> 8;
+	out[len++] = (g_cpr.tx[mark + 4] & CPR_CTRL_SQN) | CPR_CTRL_CRC |
+		     (scs ? CPR_CTRL_SCB : 0);
+	if (scs) {
+		out[len++] = 3;
+		out[len++] = scs;
+		out[len++] = 1;
+	}
+	out[len++] = reply_id;
+	if (data_len) {
+		memcpy(out + len, data, data_len);
+		len += data_len;
+	}
+	crc16 = test_osdp_compute_crc16(out + mark, len - mark);
+	out[len++] = crc16 & 0xff;
+	out[len++] = crc16 >> 8;
+	g_cpr.rx_len = len;
+	return cpr_next_command();
+}
+
+static uint8_t cpr_answer_card_read(void)
+{
+	/* reader 0, raw format, 26 bits */
+	const uint8_t raw[] = { 0, 0, 26, 0, 0xde, 0xad, 0xbe, 0x40 };
+
+	return cpr_answer(0, REPLY_RAW, raw, sizeof(raw));
+}
+
+static uint8_t cpr_answer_com(uint8_t address, uint32_t baud_rate)
+{
+	uint8_t com[REPLY_COM_DATA_LEN] = { address };
+	int pos = 1;
+
+	bwrite_u32_le(baud_rate, com, &pos);
+	return cpr_answer(0, REPLY_COM, com, sizeof(com));
+}
+
+/* Answer ID and CAP; returns the command the CP moves on to. */
+static uint8_t cpr_identify(bool sc_capable)
+{
+	const uint8_t id[REPLY_PDID_DATA_LEN] = { 1, 2, 3, 4, 5, 6 };
+	const uint8_t cap[] = {
+		OSDP_PD_CAP_CHECK_CHARACTER_SUPPORT, 1, 0,
+		OSDP_PD_CAP_COMMUNICATION_SECURITY, sc_capable, 0,
+		OSDP_PD_CAP_READERS, 0, 1,
+	};
+
+	if (g_cpr.tx[cpr_tx_cmd_off()] != CMD_ID ||
+	    cpr_answer(0, REPLY_PDID, id, sizeof(id)) != CMD_CAP) {
+		return 0;
+	}
+	return cpr_answer(0, REPLY_PDCAP, cap, sizeof(cap));
+}
+
+/* Set up a CP and leave it with its first command, an ID, on the wire. */
+static bool cpr_begin(const uint8_t *scbk, uint32_t flags)
+{
+	struct osdp_channel chn = {
+		.send = cpr_send,
+#ifndef OPT_OSDP_RX_ZERO_COPY
+		.recv = cpr_recv,
+#else
+		.recv_pkt = cpr_recv_pkt,
+		.release_pkt = cpr_release_pkt,
+#endif
+	};
+	osdp_pd_info_t info = {
+		.address = CPR_ADDR,
+		.baud_rate = CPR_BAUD,
+		.flags = flags,
+		.scbk = scbk,
+	};
+
+	memset(&g_cpr, 0, sizeof(g_cpr));
+	g_cpr.ctx = osdp_cp_setup(&chn, 1, &info);
+	if (!g_cpr.ctx) {
+		return false;
+	}
+	osdp_cp_set_event_callback(g_cpr.ctx, cpr_event_cb, NULL);
+	osdp_cp_set_command_completion_callback(g_cpr.ctx, cpr_completion_cb,
+						NULL);
+	return cpr_next_command() == CMD_ID;
+}
+
+static bool cpr_end(bool ok)
+{
+	if (g_cpr.ctx) {
+		osdp_cp_teardown(g_cpr.ctx);
+		g_cpr.ctx = NULL;
+	}
+	return ok;
+}
+
+/* Bring a plaintext PD online, up to its first POLL. */
+static bool cpr_begin_online(uint32_t flags)
+{
+	return cpr_begin(NULL, flags) &&
+	       cpr_identify(false) == CMD_ACURXSIZE &&
+	       cpr_answer(0, REPLY_ACK, NULL, 0) == CMD_POLL;
+}
+
+/* --- cases --- */
+
+static bool card_read_answering_a_poll_is_reported(void)
+{
+	bool ok = cpr_begin_online(0);
+
+	ok = ok && cpr_answer_card_read() == CMD_POLL && g_cpr.card_reads == 1;
+	return cpr_end(ok);
+}
+
+/* A reply that does not answer the command must have no effect at all: going
+ * offline over it afterwards is too late once the app has seen the event. */
+static bool card_read_answering_a_chlng_is_dropped(uint32_t flags)
+{
+	bool ok = cpr_begin(cpr_scbk, flags) &&
+		  cpr_identify(true) == CMD_CHLNG;
+
+	cpr_answer_card_read();
+	return cpr_end(ok && g_cpr.card_reads == 0);
+}
+
+static bool card_read_answering_an_id_is_dropped(void)
+{
+	bool ok = cpr_begin(NULL, 0);
+
+	cpr_answer_card_read();
+	return cpr_end(ok && g_cpr.card_reads == 0);
+}
+
+static bool cpr_link_params_unchanged(void)
+{
+	return cpr_pd()->address == CPR_ADDR && cpr_pd()->baud_rate == CPR_BAUD;
+}
+
+static bool com_answering_a_chlng_is_dropped(void)
+{
+	bool ok = cpr_begin(cpr_scbk, 0) && cpr_identify(true) == CMD_CHLNG;
+
+	cpr_answer_com(1, 0);
+	return cpr_end(ok && cpr_link_params_unchanged());
+}
+
+/*
+ * OSDP_FLAG_IGN_UNSOLICITED keeps the PD online through a reply the CP did
+ * not ask for. Ignoring it means not acting on it, and moving on: a POLL
+ * repeated under the same sequence number would only fetch it again.
+ */
+static bool unsolicited_poll_reply_is_ignored(uint8_t reply_id)
+{
+	const uint8_t com[REPLY_COM_DATA_LEN] = { 1, 0, 0, 0, 0 };
+	int mark = IS_ENABLED(OPT_OSDP_SKIP_MARK_BYTE) ? 0 : 1;
+	bool ok = cpr_begin_online(OSDP_FLAG_IGN_UNSOLICITED);
+	uint8_t seq = g_cpr.tx[mark + 4] & CPR_CTRL_SQN;
+
+	ok = ok && cpr_answer(0, reply_id, com, sizeof(com)) == CMD_POLL &&
+	     (g_cpr.tx[mark + 4] & CPR_CTRL_SQN) == seq % 3 + 1 &&
+	     cpr_link_params_unchanged();
+	return cpr_end(ok);
+}
+
+void run_cp_reply_tests(struct test *t)
+{
+	printf("\nStarting CP reply tests\n");
+
+#ifndef OPT_OSDP_LOG_MINIMAL
+	osdp_logger_init("osdp::cp", t->loglevel, NULL);
+#endif
+
+	TEST_CASE(t, "card_read_answering_a_poll_is_reported",
+		  card_read_answering_a_poll_is_reported());
+	TEST_CASE(t, "card_read_answering_a_chlng_is_dropped",
+		  card_read_answering_a_chlng_is_dropped(0));
+	TEST_CASE(t, "card_read_answering_a_chlng_is_dropped_enforcing",
+		  card_read_answering_a_chlng_is_dropped(
+			  OSDP_FLAG_ENFORCE_SECURE));
+	TEST_CASE(t, "card_read_answering_an_id_is_dropped",
+		  card_read_answering_an_id_is_dropped());
+	TEST_CASE(t, "com_answering_a_chlng_is_dropped",
+		  com_answering_a_chlng_is_dropped());
+	TEST_CASE(t, "unsolicited_com_is_ignored",
+		  unsolicited_poll_reply_is_ignored(REPLY_COM));
+	TEST_CASE(t, "unsolicited_unknown_reply_is_ignored",
+		  unsolicited_poll_reply_is_ignored(0xAF));
+}
