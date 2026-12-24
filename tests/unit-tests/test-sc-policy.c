@@ -675,25 +675,20 @@ static bool refused_chlng_leaves_key_choice(void)
 }
 
 /*
- * Bring a session up the way a CP does: CHLNG at sequence 0, SCRYPT at 1,
- * then one MAC'd POLL at 2, which is how the CP shows it accepted the
- * session. `scbk` is the key the CP holds, NULL for SCBK-D.
+ * Send a CHLNG at sequence 0 and work out, in `model`, the SCRYPT a CP
+ * holding `scbk` (NULL for SCBK-D) answers the PD's CCRYPT with.
  */
-static bool sc_session_on(struct osdp *ctx, const uint8_t *scbk)
+static bool scp_chlng(struct osdp *ctx, const uint8_t *scbk,
+		      struct osdp_pd *model)
 {
-	const uint8_t chlng_sb[] = { 3, SCS_11, scbk ? 1 : 0 };
-	const uint8_t scrypt_sb[] = { 3, SCS_13, scbk ? 1 : 0 };
+	const uint8_t sb[] = { 3, SCS_11, scbk ? 1 : 0 };
 	const uint8_t rnd_a[8] = { 8, 7, 6, 5, 4, 3, 2, 1 };
-	bool use_mark = !IS_ENABLED(OPT_OSDP_SKIP_MARK_BYTE);
 	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
-	struct osdp_pd model;
 	uint8_t pkt[SCP_BUF_MAX];
-	int len, off, body;
-	uint16_t crc16;
-	bool ok;
+	int len, off;
 
-	len = scp_build_cmd(0, chlng_sb, sizeof(chlng_sb), CMD_CHLNG, rnd_a,
-			    sizeof(rnd_a), pkt);
+	len = scp_build_cmd(0, sb, sizeof(sb), CMD_CHLNG, rnd_a, sizeof(rnd_a),
+			    pkt);
 	scp_exchange(ctx, pkt, len);
 	if (scp_reply_byte(pd, 0) != REPLY_CCRYPT) {
 		return false;
@@ -701,24 +696,74 @@ static bool sc_session_on(struct osdp *ctx, const uint8_t *scbk)
 	/* REPLY_CCRYPT data: cUID[8] RND.B[8] cryptogram[16] */
 	off = scp_reply_off(pd) + 1;
 
-	memset(&model, 0, sizeof(model));
-	osdp_sc_setup(&model);
+	memset(model, 0, sizeof(*model));
+	osdp_sc_setup(model);
 	if (scbk) {
-		memcpy(model.sc.scbk, scbk, 16);
+		memcpy(model->sc.scbk, scbk, 16);
 	} else {
-		SET_FLAG(&model, PD_FLAG_SC_USE_SCBKD);
+		SET_FLAG(model, PD_FLAG_SC_USE_SCBKD);
 	}
-	memcpy(model.sc.cp_random, rnd_a, 8);
-	memcpy(model.sc.pd_random, scp_tx + off + 8, 8);
-	osdp_compute_session_keys(&model);
-	osdp_compute_cp_cryptogram(&model);
-	len = scp_build_cmd(1, scrypt_sb, sizeof(scrypt_sb), CMD_SCRYPT,
-			    model.sc.cp_cryptogram, 16, pkt);
-	scp_exchange(ctx, pkt, len);
-	ok = scp_reply_byte(pd, 0) == REPLY_RMAC_I && sc_is_active(pd);
+	memcpy(model->sc.cp_random, rnd_a, 8);
+	memcpy(model->sc.pd_random, scp_tx + off + 8, 8);
+	osdp_compute_session_keys(model);
+	osdp_compute_cp_cryptogram(model);
+	return true;
+}
+
+static int scp_build_scrypt(uint8_t seq, const struct osdp_pd *model,
+			    uint8_t *pkt)
+{
+	const uint8_t sb[] = { 3, SCS_13, sc_use_scbkd((void *)model) ? 0 : 1 };
+
+	return scp_build_cmd(seq, sb, sizeof(sb), CMD_SCRYPT,
+			     model->sc.cp_cryptogram, 16, pkt);
+}
+
+static bool scp_scrypt_opens_session(struct osdp *ctx, uint8_t seq,
+				     const struct osdp_pd *model)
+{
+	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+
+	scp_exchange(ctx, pkt, scp_build_scrypt(seq, model, pkt));
+	return scp_reply_byte(pd, 0) == REPLY_RMAC_I && sc_is_active(pd);
+}
+
+static bool scp_scrypt_is_out_of_order(struct osdp *ctx, uint8_t seq,
+				       const struct osdp_pd *model)
+{
+	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+
+	scp_exchange(ctx, pkt, scp_build_scrypt(seq, model, pkt));
+	return scp_reply_byte(pd, 0) == REPLY_NAK &&
+	       scp_reply_byte(pd, 1) == OSDP_PD_NAK_SC_COND &&
+	       !sc_is_active(pd);
+}
+
+/*
+ * Bring a session up the way a CP does: CHLNG at sequence 0, SCRYPT at 1,
+ * then one MAC'd POLL at 2, which is how the CP shows it accepted the
+ * session. `scbk` is the key the CP holds, NULL for SCBK-D. `model` is left
+ * with the CP's side of the handshake.
+ */
+static bool sc_session_with(struct osdp *ctx, const uint8_t *scbk,
+			    struct osdp_pd *model)
+{
+	bool use_mark = !IS_ENABLED(OPT_OSDP_SKIP_MARK_BYTE);
+	struct osdp_pd *pd = osdp_to_pd(ctx, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+	int len, body;
+	uint16_t crc16;
+	bool ok;
+
+	if (!scp_chlng(ctx, scbk, model)) {
+		return false;
+	}
+	ok = scp_scrypt_opens_session(ctx, 1, model);
 
 	/* SOM ADDR LEN_LSB LEN_MSB CTRL SB_LEN SB_TYPE CMD MAC[4] CRC[2] */
-	osdp_compute_rmac_i(&model);
+	osdp_compute_rmac_i(model);
 	len = 0;
 	if (use_mark) {
 		pkt[len++] = 0xff;
@@ -732,15 +777,159 @@ static bool sc_session_on(struct osdp *ctx, const uint8_t *scbk)
 	pkt[len++] = 2;
 	pkt[len++] = SCS_15;
 	pkt[len++] = CMD_POLL;
-	osdp_compute_mac(&model, 1, pkt + body, len - body);
-	memcpy(pkt + len, model.sc.c_mac, 4);
+	osdp_compute_mac(model, 1, pkt + body, len - body);
+	memcpy(pkt + len, model->sc.c_mac, 4);
 	len += 4;
 	crc16 = test_osdp_compute_crc16(pkt + body, len - body);
 	pkt[len++] = crc16 & 0xff;
 	pkt[len++] = (crc16 >> 8) & 0xff;
-	osdp_sc_teardown(&model);
+	osdp_sc_teardown(model);
 	scp_exchange(ctx, pkt, len);
 	return ok && scp_reply_byte(pd, 0) == REPLY_ACK && sc_is_active(pd);
+}
+
+static bool sc_session_on(struct osdp *ctx, const uint8_t *scbk)
+{
+	struct osdp_pd model;
+
+	return sc_session_with(ctx, scbk, &model);
+}
+
+/*
+ * The handshake is CHLNG, CCRYPT, SCRYPT, RMAC_I, each directly after the
+ * one before. A PD that was never challenged has no session keys, only the
+ * zeros its context was cleared to, so the SCRYPT those zeros work out to
+ * must not open a session.
+ */
+static bool scrypt_before_any_chlng_is_refused(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_ENFORCE_SECURE);
+	struct osdp_pd model;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	memset(&model, 0, sizeof(model));
+	osdp_compute_cp_cryptogram(&model);
+	ok = scp_scrypt_is_out_of_order(ctx, 0, &model);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/* The SCRYPT that opened a session belongs to that session's CHLNG. */
+static bool scrypt_of_an_ended_session_is_refused(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, OSDP_FLAG_ENFORCE_SECURE);
+	const uint8_t id_data[] = { 0 };
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd model, *pd;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = sc_session_with(ctx, scp_scbk, &model);
+	len = scp_build_cmd(0, NULL, 0, CMD_ID, id_data, sizeof(id_data), pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && !sc_is_active(pd) &&
+	     scp_scrypt_is_out_of_order(ctx, 1, &model) &&
+	     scp_scrypt_is_out_of_order(ctx, 0, &model);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+static bool scrypt_after_another_command_is_refused(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	const uint8_t id_data[] = { 0 };
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd model;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	ok = scp_chlng(ctx, scp_scbk, &model);
+	len = scp_build_cmd(1, NULL, 0, CMD_ID, id_data, sizeof(id_data), pkt);
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_scrypt_is_out_of_order(ctx, 2, &model);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/* A failed SCRYPT ends its handshake: the CP has to start a new sequence
+ * (v2.2 section D.1.3.4). */
+static bool chlng_is_good_for_one_scrypt(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	struct osdp_pd model, wrong, *pd;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = scp_chlng(ctx, scp_scbk, &model);
+	wrong = model;
+	wrong.sc.cp_cryptogram[0] ^= 0x01;
+	ok = ok && !scp_scrypt_opens_session(ctx, 1, &wrong) &&
+	     scp_reply_byte(pd, 1) == OSDP_PD_NAK_SC_UNSUP &&
+	     scp_scrypt_is_out_of_order(ctx, 2, &model) &&
+	     scp_chlng(ctx, scp_scbk, &model) &&
+	     scp_scrypt_opens_session(ctx, 1, &model);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/* A SCRYPT damaged on the wire never arrived; the CP's retry completes the
+ * handshake it belongs to. */
+static bool damaged_scrypt_can_be_resent(void)
+{
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	uint8_t pkt[SCP_BUF_MAX];
+	struct osdp_pd model;
+	bool ok;
+	int len;
+
+	if (!ctx) {
+		return false;
+	}
+	ok = scp_chlng(ctx, scp_scbk, &model);
+	len = scp_build_scrypt(1, &model, pkt);
+	pkt[len - 1] ^= 0xff;
+	scp_exchange(ctx, pkt, len);
+	ok = ok && scp_tx_len == 0 && scp_scrypt_opens_session(ctx, 1, &model);
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
+}
+
+/* An ended session's keys are destroyed (v2.2 section D.1.2); the SCBK is
+ * what the next one starts from. */
+static bool ended_session_leaves_only_the_scbk(void)
+{
+	static const uint8_t zeros[16] = { 0 };
+	struct osdp *ctx = scp_pd_setup(scp_scbk, 0);
+	struct osdp_pd *pd;
+	bool ok;
+
+	if (!ctx) {
+		return false;
+	}
+	pd = osdp_to_pd(ctx, 0);
+	ok = sc_session_on(ctx, scp_scbk);
+	sc_deactivate(pd);
+	ok = ok && memcmp(pd->sc.scbk, scp_scbk, 16) == 0 &&
+	     memcmp(pd->sc.s_enc, zeros, 16) == 0 &&
+	     memcmp(pd->sc.s_mac1, zeros, 16) == 0 &&
+	     memcmp(pd->sc.s_mac2, zeros, 16) == 0 &&
+	     memcmp(pd->sc.r_mac, zeros, 16) == 0 &&
+	     memcmp(pd->sc.c_mac, zeros, 16) == 0;
+	osdp_pd_teardown((osdp_t *)ctx);
+	return ok;
 }
 
 /*
@@ -1119,6 +1308,18 @@ void run_sc_policy_tests(struct test *t)
 		  scrypt_selector_does_not_switch_key());
 	TEST_CASE(t, "refused_chlng_leaves_key_choice",
 		  refused_chlng_leaves_key_choice());
+	TEST_CASE(t, "scrypt_before_any_chlng_is_refused",
+		  scrypt_before_any_chlng_is_refused());
+	TEST_CASE(t, "scrypt_of_an_ended_session_is_refused",
+		  scrypt_of_an_ended_session_is_refused());
+	TEST_CASE(t, "scrypt_after_another_command_is_refused",
+		  scrypt_after_another_command_is_refused());
+	TEST_CASE(t, "chlng_is_good_for_one_scrypt",
+		  chlng_is_good_for_one_scrypt());
+	TEST_CASE(t, "damaged_scrypt_can_be_resent",
+		  damaged_scrypt_can_be_resent());
+	TEST_CASE(t, "ended_session_leaves_only_the_scbk",
+		  ended_session_leaves_only_the_scbk());
 	TEST_CASE(t, "seq0_plaintext_command_naked_after_session",
 		  seq0_plaintext_command_naked_after_session());
 	TEST_CASE(t, "seq0_plaintext_id_answered_after_session",

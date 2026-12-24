@@ -437,6 +437,57 @@ static int test_sc_decrypt_data_invalid_marker(struct osdp *ctx)
 	return 0;
 }
 
+/* Offer one handshake message to a role that last exchanged `last`. */
+static bool sc_step_accepted(bool pd_mode, enum osdp_sc_step last,
+			     enum osdp_sc_step next)
+{
+	struct osdp_pd pd;
+
+	memset(&pd, 0, sizeof(pd));
+	if (pd_mode) {
+		SET_FLAG(&pd, PD_FLAG_PD_MODE);
+	}
+	pd.sc_step = last;
+	switch (next) {
+	case SC_STEP_CHLNG:
+		return osdp_sc_accept_command(&pd, CMD_CHLNG);
+	case SC_STEP_CCRYPT:
+		return osdp_sc_accept_reply(&pd, REPLY_CCRYPT);
+	case SC_STEP_SCRYPT:
+		return osdp_sc_accept_command(&pd, CMD_SCRYPT);
+	default:
+		return osdp_sc_accept_reply(&pd, REPLY_RMAC_I);
+	}
+}
+
+/* Every handshake message against every place in the handshake. */
+static int test_sc_handshake_order(void *ctx)
+{
+	int pd_mode, last, next;
+	bool want;
+
+	ARG_UNUSED(ctx);
+	for (pd_mode = 0; pd_mode <= 1; pd_mode++) {
+		for (last = SC_STEP_NONE; last <= SC_STEP_RMAC_I; last++) {
+			for (next = SC_STEP_CHLNG; next <= SC_STEP_RMAC_I;
+			     next++) {
+				want = next == SC_STEP_CHLNG ||
+				       next == last + 1 ||
+				       (!pd_mode && next == SC_STEP_SCRYPT &&
+					last == SC_STEP_SCRYPT);
+				if (sc_step_accepted(pd_mode, last, next) !=
+				    want) {
+					printf("%s: step %d after %d: want %d\n",
+					       pd_mode ? "PD" : "CP", next,
+					       last, want);
+					return -1;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
 void run_sc_tests(struct test *t)
 {
 	printf("\n");
@@ -459,6 +510,7 @@ void run_sc_tests(struct test *t)
 	DO_TEST(t, test_sc_decrypt_data_negative_len);
 	DO_TEST(t, test_sc_decrypt_data_empty_refused_by_default);
 	DO_TEST(t, test_sc_decrypt_data_invalid_marker);
+	DO_TEST(t, test_sc_handshake_order);
 
 	osdp_crypt_teardown();
 }

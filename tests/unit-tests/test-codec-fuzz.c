@@ -91,9 +91,13 @@ static int test_codec_fuzz_pd_decode_command(struct osdp *pd_ctx)
 static void cp_prep(struct osdp_pd *pd, uint8_t reply_id)
 {
 	sc_deactivate(pd);
-	/* REPLY_CCRYPT/REPLY_RMAC_I bail unless they answer the matching cmd. */
+	/* REPLY_CCRYPT/REPLY_RMAC_I bail unless they answer the matching cmd,
+	 * which is the handshake step they follow. */
 	pd->cmd_id = (reply_id == REPLY_CCRYPT) ? CMD_CHLNG :
 		     (reply_id == REPLY_RMAC_I) ? CMD_SCRYPT : CMD_POLL;
+	pd->sc_step = (reply_id == REPLY_CCRYPT) ? SC_STEP_CHLNG :
+		      (reply_id == REPLY_RMAC_I) ? SC_STEP_SCRYPT :
+						   SC_STEP_NONE;
 	/* Status-report replies gate on len == cap.num_items; seed two counts so
 	 * the sweep reaches their decode loop. Re-seeded every call because a
 	 * prior REPLY_PDCAP trial may have overwritten the cap table. */

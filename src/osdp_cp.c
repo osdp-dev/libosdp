@@ -282,6 +282,12 @@ static int cp_build_command(struct osdp_pd *pd, const struct osdp_cmd *cmd,
 		return OSDP_CP_ERR_GENERIC;
 	}
 
+	if (!osdp_sc_accept_command(pd, pd->cmd_id)) {
+		LOG_ERR("CMD: %s(%02x) is out of order in the SC handshake",
+			osdp_cmd_name(pd->cmd_id), pd->cmd_id);
+		return OSDP_CP_ERR_GENERIC;
+	}
+
 	buf[len++] = pd->cmd_id;
 	max_len -= 1;
 
@@ -1015,7 +1021,7 @@ static int cp_decode_response(struct osdp_pd *pd, uint8_t *buf, int len)
 		ret = OSDP_CP_ERR_NONE;
 		break;
 	case REPLY_CCRYPT:
-		if (sc_is_active(pd) || pd->cmd_id != CMD_CHLNG) {
+		if (!osdp_sc_accept_reply(pd, REPLY_CCRYPT)) {
 			LOG_EM("Out of order REPLY_CCRYPT; has PD gone rogue?");
 			break;
 		}
@@ -1033,7 +1039,7 @@ static int cp_decode_response(struct osdp_pd *pd, uint8_t *buf, int len)
 		ret = OSDP_CP_ERR_NONE;
 		break;
 	case REPLY_RMAC_I:
-		if (sc_is_active(pd) || pd->cmd_id != CMD_SCRYPT) {
+		if (!osdp_sc_accept_reply(pd, REPLY_RMAC_I)) {
 			LOG_EM("Out of order REPLY_RMAC_I; has PD gone rogue?");
 			break;
 		}

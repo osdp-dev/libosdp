@@ -286,6 +286,71 @@ int osdp_compute_mac(struct osdp_pd *pd, int is_cmd,
 	return 0;
 }
 
+/*
+ * Destroy what belongs to one session. The SCBK outlives it, and so does
+ * cp_random: it names the CP's challenge, which an SCBK-D retry repeats.
+ */
+static void sc_wipe_session(struct osdp_pd *pd)
+{
+	struct osdp_secure_channel *sc = &pd->sc;
+
+	osdp_fill_zeros(sc->s_enc, sizeof(sc->s_enc));
+	osdp_fill_zeros(sc->s_mac1, sizeof(sc->s_mac1));
+	osdp_fill_zeros(sc->s_mac2, sizeof(sc->s_mac2));
+	osdp_fill_zeros(sc->r_mac, sizeof(sc->r_mac));
+	osdp_fill_zeros(sc->c_mac, sizeof(sc->c_mac));
+	osdp_fill_zeros(sc->pd_random, sizeof(sc->pd_random));
+	osdp_fill_zeros(sc->cp_cryptogram, sizeof(sc->cp_cryptogram));
+	osdp_fill_zeros(sc->pd_cryptogram, sizeof(sc->pd_cryptogram));
+}
+
+static bool sc_step_follows(struct osdp_pd *pd, enum osdp_sc_step step)
+{
+	if (sc_is_active(pd) || step != pd->sc_step + 1) {
+		return false;
+	}
+	pd->sc_step = step;
+	return true;
+}
+
+/*
+ * Both roles pass every command through here, the CP before it builds one
+ * and the PD before it acts on one, and every handshake reply through
+ * osdp_sc_accept_reply(). Each step is accepted only directly after the one
+ * before it. A CHLNG starts over from anywhere; any other command abandons a
+ * handshake that has not finished. Returns false for a command that is out
+ * of order, which must not be sent or acted on.
+ */
+bool osdp_sc_accept_command(struct osdp_pd *pd, int cmd_id)
+{
+	if (cmd_id == CMD_CHLNG) {
+		pd->sc_step = SC_STEP_CHLNG;
+		return true;
+	}
+	if (cmd_id == CMD_SCRYPT) {
+		if (sc_step_follows(pd, SC_STEP_SCRYPT)) {
+			return true;
+		}
+		/* A CP retry builds its command again. A PD never gets here
+		 * twice: phy answers the repeat from its reply cache. */
+		if (is_cp_mode(pd) && pd->sc_step == SC_STEP_SCRYPT) {
+			return true;
+		}
+	}
+	if (!sc_is_active(pd) && pd->sc_step != SC_STEP_NONE) {
+		sc_wipe_session(pd);
+		pd->sc_step = SC_STEP_NONE;
+	}
+	return cmd_id != CMD_SCRYPT;
+}
+
+/* The reply half of osdp_sc_accept_command(); only for handshake replies. */
+bool osdp_sc_accept_reply(struct osdp_pd *pd, int reply_id)
+{
+	return sc_step_follows(pd, reply_id == REPLY_CCRYPT ? SC_STEP_CCRYPT :
+							      SC_STEP_RMAC_I);
+}
+
 void osdp_sc_setup(struct osdp_pd *pd)
 {
 	uint8_t scbk[16];
@@ -328,6 +393,7 @@ void sc_deactivate(struct osdp_pd *pd)
 {
 	if (sc_is_active(pd)) {
 		osdp_sc_teardown(pd);
+		sc_wipe_session(pd);
 		osdp_metrics_report(pd, OSDP_METRIC_SC_FAILURE);
 	}
 	CLEAR_FLAG(pd, PD_FLAG_SC_ACTIVE);

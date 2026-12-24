@@ -702,6 +702,18 @@ struct osdp_slab {
 	uint8_t *blob;
 };
 
+/*
+ * The four messages that bring a secure channel up, in the only order they
+ * may be exchanged (v2.2 section D.1.3).
+ */
+enum osdp_sc_step {
+	SC_STEP_NONE,   /* no handshake is under way */
+	SC_STEP_CHLNG,  /* CP -> PD */
+	SC_STEP_CCRYPT, /* PD -> CP */
+	SC_STEP_SCRYPT, /* CP -> PD */
+	SC_STEP_RMAC_I, /* PD -> CP */
+};
+
 struct osdp_secure_channel {
 	uint8_t scbk[16];
 	uint8_t s_enc[16];
@@ -813,6 +825,7 @@ struct osdp_pd {
 	enum osdp_mp_msg_type engine_cmd_mp_type;
 
 	struct osdp_secure_channel sc;   /* Secure Channel session context */
+	enum osdp_sc_step sc_step;       /* Last handshake message exchanged */
 	/*
 	 * A KEYSET key held beside sc.scbk until a session proves it, and the
 	 * RND.A of the one handshake allowed to try it. Kept out of sc, which
@@ -986,6 +999,8 @@ int osdp_decrypt_data(struct osdp_pd *pd, int is_cmd, uint8_t *data, int len);
 int osdp_encrypt_data(struct osdp_pd *pd, int is_cmd, uint8_t *data, int len);
 int osdp_compute_mac(struct osdp_pd *pd, int is_cmd, const uint8_t *data,
 		     int len);
+bool osdp_sc_accept_command(struct osdp_pd *pd, int cmd_id);
+bool osdp_sc_accept_reply(struct osdp_pd *pd, int reply_id);
 void osdp_sc_setup(struct osdp_pd *pd);
 void osdp_sc_teardown(struct osdp_pd *pd);
 

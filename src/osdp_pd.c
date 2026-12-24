@@ -808,6 +808,7 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 	int i, ret = OSDP_PD_ERR_GENERIC, pos = 0;
 	uint16_t size;
 	struct osdp_cmd cmd = {};
+	bool in_order;
 
 	pd->reply_id = REPLY_NAK;
 	pd->nak_code = OSDP_PD_NAK_RECORD;
@@ -817,6 +818,7 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 	pd->cmd_id = cmd.id = buf[0];
 	buf += 1;
 	len -= 1;
+	in_order = osdp_sc_accept_command(pd, pd->cmd_id);
 
 	if ((is_enforce_secure(pd) || sc_was_established(pd)) &&
 	    !sc_is_active(pd)) {
@@ -1504,7 +1506,7 @@ static int pd_decode_command(struct osdp_pd *pd, uint8_t *buf, int len)
 		if (!pd_cmd_cap_ok(pd, NULL)) {
 			break;
 		}
-		if (sc_is_active(pd)) {
+		if (!in_order) {
 			pd->nak_code = OSDP_PD_NAK_SC_COND;
 			LOG_EM("Out of order CMD_SCRYPT; has CP gone rogue?");
 			break;
@@ -1850,6 +1852,9 @@ static int pd_build_reply(struct osdp_pd *pd, uint8_t *buf, int max_len)
 		if (max_len < REPLY_CCRYPT_DATA_LEN) {
 			break;
 		}
+		if (!osdp_sc_accept_reply(pd, REPLY_CCRYPT)) {
+			break;
+		}
 		osdp_fill_random(pd->sc.pd_random, 8);
 		osdp_compute_session_keys(pd);
 		osdp_compute_pd_cryptogram(pd);
@@ -1867,6 +1872,9 @@ static int pd_build_reply(struct osdp_pd *pd, uint8_t *buf, int max_len)
 			break;
 		}
 		if (max_len < REPLY_RMAC_I_DATA_LEN) {
+			break;
+		}
+		if (!osdp_sc_accept_reply(pd, REPLY_RMAC_I)) {
 			break;
 		}
 		osdp_compute_rmac_i(pd);
