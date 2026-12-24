@@ -627,6 +627,8 @@ static void cp_settle_staged_scbk(struct osdp_pd *pd)
 static int cp_decode_response(struct osdp_pd *pd, uint8_t *buf, int len)
 {
 	int t, ret = OSDP_CP_ERR_GENERIC, pos = 0;
+	int address;
+	uint32_t baud_rate;
 	struct osdp_event event = {};
 	struct osdp_event_mfgstat *mfgstat;
 
@@ -828,8 +830,19 @@ static int cp_decode_response(struct osdp_pd *pd, uint8_t *buf, int len)
 		if (len != REPLY_COM_DATA_LEN) {
 			break;
 		}
-		pd->address = buf[pos++];
-		pd->baud_rate = bread_u32_le(buf, &pos);
+		address = buf[pos++];
+		baud_rate = bread_u32_le(buf, &pos);
+		/* A PD that keeps its line speed may be on one OSDP does not
+		 * name. */
+		if (address >= 0x7F ||
+		    (!osdp_baud_rate_is_valid(baud_rate) &&
+		     baud_rate != pd->baud_rate)) {
+			LOG_ERR("COMSET responded with invalid ID:%d "
+				"Baud:%" PRIu32, address, baud_rate);
+			break;
+		}
+		pd->address = address;
+		pd->baud_rate = baud_rate;
 		LOG_INF("COMSET responded with ID:%d Baud:%" PRIu32,
 			pd->address, pd->baud_rate);
 		ret = OSDP_CP_ERR_NONE;
@@ -1428,7 +1441,10 @@ static void cp_phy_state_wait(struct osdp_pd *pd, uint32_t wait_ms)
 
 static uint32_t cp_calculate_transmit_time(struct osdp_pd* pd)
 {
-	return (pd->packet_buf_len * 10000U + pd->baud_rate - 1) / pd->baud_rate;
+	/* An app may leave the rate unset; allow for the slowest one then. */
+	uint32_t baud_rate = pd->baud_rate ? pd->baud_rate : 9600;
+
+	return (pd->packet_buf_len * 10000U + baud_rate - 1) / baud_rate;
 }
 
 static int cp_phy_state_update(struct osdp_pd *pd)

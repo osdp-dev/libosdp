@@ -930,6 +930,7 @@ __weak void *osdp_calloc(size_t nmemb, size_t size);
 __weak void osdp_free(void *ptr);
 #endif
 
+bool osdp_baud_rate_is_valid(uint32_t baud_rate);
 const char *osdp_cmd_name(int cmd_id);
 const char *osdp_reply_name(int reply_id);
 

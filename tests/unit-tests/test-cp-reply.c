@@ -42,6 +42,8 @@ static struct {
 	int card_reads;
 } g_cpr;
 
+static uint32_t g_cpr_baud_rate = CPR_BAUD;
+
 static int cpr_send(void *data, uint8_t *buf, int len)
 {
 	ARG_UNUSED(data);
@@ -217,7 +219,7 @@ static bool cpr_begin(const uint8_t *scbk, uint32_t flags)
 	};
 	osdp_pd_info_t info = {
 		.address = CPR_ADDR,
-		.baud_rate = CPR_BAUD,
+		.baud_rate = g_cpr_baud_rate,
 		.flags = flags,
 		.scbk = scbk,
 	};
@@ -310,6 +312,69 @@ static bool unsolicited_poll_reply_is_ignored(uint8_t reply_id)
 	return cpr_end(ok);
 }
 
+/* Send a COMSET and answer it with the given values; returns the CP's next
+ * command, 0 if it took the PD offline. */
+static uint8_t cpr_comset(struct osdp_cmd *cmd, uint8_t address,
+			  uint32_t baud_rate)
+{
+	*cmd = (struct osdp_cmd){
+		.id = OSDP_CMD_COMSET,
+		.comset = { .address = 5, .baud_rate = 115200 },
+	};
+	if (!cpr_begin_online(0) ||
+	    osdp_cp_submit_command(g_cpr.ctx, 0, cmd) ||
+	    cpr_answer(0, REPLY_ACK, NULL, 0) != CMD_COMSET) {
+		return 0;
+	}
+	return cpr_answer_com(address, baud_rate);
+}
+
+static bool com_answering_a_comset_is_applied(void)
+{
+	struct osdp_cmd cmd;
+
+	cpr_comset(&cmd, 5, 115200);
+	return cpr_end(cpr_pd()->address == 5 && cpr_pd()->baud_rate == 115200);
+}
+
+/* The PD names the values it will use, which need not be the ones asked for
+ * (v2.2 section 6.13), but they do have to be ones OSDP allows. */
+static bool com_with_unusable_values_is_dropped(void)
+{
+	static const struct {
+		uint8_t address;
+		uint32_t baud_rate;
+	} bad[] = {
+		{ 5, 0 }, { 5, 1 }, { 0x7F, 115200 }, { 0x85, 115200 },
+	};
+	struct osdp_cmd cmd;
+	size_t i;
+	bool ok = true;
+
+	for (i = 0; i < ARRAY_SIZEOF(bad); i++) {
+		cpr_comset(&cmd, bad[i].address, bad[i].baud_rate);
+		if (!cpr_link_params_unchanged()) {
+			printf(SUB_2 "took address %d baud %u\n",
+			       bad[i].address, (unsigned)bad[i].baud_rate);
+			ok = false;
+		}
+		cpr_end(true);
+	}
+	return ok;
+}
+
+/* The baud rate only stretches the reply timeout; an app that leaves it
+ * unset still gets a working link. */
+static bool unset_baud_rate_still_polls(void)
+{
+	bool ok;
+
+	g_cpr_baud_rate = 0;
+	ok = cpr_begin_online(0);
+	g_cpr_baud_rate = CPR_BAUD;
+	return cpr_end(ok);
+}
+
 void run_cp_reply_tests(struct test *t)
 {
 	printf("\nStarting CP reply tests\n");
@@ -329,6 +394,12 @@ void run_cp_reply_tests(struct test *t)
 		  card_read_answering_an_id_is_dropped());
 	TEST_CASE(t, "com_answering_a_chlng_is_dropped",
 		  com_answering_a_chlng_is_dropped());
+	TEST_CASE(t, "com_answering_a_comset_is_applied",
+		  com_answering_a_comset_is_applied());
+	TEST_CASE(t, "com_with_unusable_values_is_dropped",
+		  com_with_unusable_values_is_dropped());
+	TEST_CASE(t, "unset_baud_rate_still_polls",
+		  unset_baud_rate_still_polls());
 	TEST_CASE(t, "unsolicited_com_is_ignored",
 		  unsolicited_poll_reply_is_ignored(REPLY_COM));
 	TEST_CASE(t, "unsolicited_unknown_reply_is_ignored",

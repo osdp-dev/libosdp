@@ -272,6 +272,22 @@ const char *osdp_reply_name(int reply_id)
 	return name;
 }
 
+/* The line speeds OSDP names (struct osdp_cmd_comset). */
+bool osdp_baud_rate_is_valid(uint32_t baud_rate)
+{
+	switch (baud_rate) {
+	case 9600:
+	case 19200:
+	case 38400:
+	case 57600:
+	case 115200:
+	case 230400:
+		return true;
+	default:
+		return false;
+	}
+}
+
 int osdp_cmd_reader_no(const struct osdp_cmd *cmd)
 {
 	switch (cmd->id) {
