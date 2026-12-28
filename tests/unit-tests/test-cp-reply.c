@@ -212,6 +212,47 @@ static uint8_t cpr_identify(bool sc_capable)
 	return cpr_answer(0, REPLY_PDCAP, cap, sizeof(cap));
 }
 
+/* Too long for one chunk, so that an accepted FTSTAT asks for the next. */
+#define CPR_FILE_SIZE 2000
+
+static int cpr_file_open(void *arg, int file_id, uint32_t *size)
+{
+	ARG_UNUSED(arg);
+	ARG_UNUSED(file_id);
+	*size = CPR_FILE_SIZE;
+	return 0;
+}
+
+static int cpr_file_read(void *arg, void *buf, uint32_t size, uint32_t offset)
+{
+	ARG_UNUSED(arg);
+	ARG_UNUSED(offset);
+	memset(buf, 0xa5, size);
+	return size;
+}
+
+static int cpr_file_write(void *arg, const void *buf, uint32_t size,
+			  uint32_t offset)
+{
+	ARG_UNUSED(arg);
+	ARG_UNUSED(buf);
+	ARG_UNUSED(offset);
+	return size;
+}
+
+static int cpr_file_close(void *arg)
+{
+	ARG_UNUSED(arg);
+	return 0;
+}
+
+static const struct osdp_file_ops cpr_file_ops = {
+	.open = cpr_file_open,
+	.read = cpr_file_read,
+	.write = cpr_file_write,
+	.close = cpr_file_close,
+};
+
 /* Set up a CP and leave it with its first command, an ID, on the wire. */
 static bool cpr_begin(const uint8_t *scbk, uint32_t flags)
 {
@@ -233,7 +274,8 @@ static bool cpr_begin(const uint8_t *scbk, uint32_t flags)
 
 	memset(&g_cpr, 0, sizeof(g_cpr));
 	g_cpr.ctx = osdp_cp_setup(&chn, 1, &info);
-	if (!g_cpr.ctx) {
+	if (!g_cpr.ctx ||
+	    osdp_file_register_ops(g_cpr.ctx, 0, &cpr_file_ops)) {
 		return false;
 	}
 	osdp_cp_set_event_callback(g_cpr.ctx, cpr_event_cb, NULL);
@@ -380,6 +422,41 @@ static bool unset_baud_rate_still_polls(void)
 	ok = cpr_begin_online(0);
 	g_cpr_baud_rate = CPR_BAUD;
 	return cpr_end(ok);
+}
+
+/* Answer the first chunk of a file with an FTSTAT of the given length;
+ * returns the CP's next command, 0 if it took the PD offline. */
+static uint8_t cpr_file_tx_answer_ftstat(int len)
+{
+	const uint8_t ftstat[8] = { 0 }; /* proceed, without interleaving */
+	struct osdp_cmd cmd = {
+		.id = OSDP_CMD_FILE_TX,
+		.file_tx = { .id = 1 },
+	};
+	uint8_t next = CMD_POLL;
+	bool ok;
+	int i;
+
+	ok = cpr_begin_online(0) &&
+	     osdp_cp_submit_command(g_cpr.ctx, 0, &cmd) == 0;
+	for (i = 0; ok && i < 5 && next == CMD_POLL; i++) {
+		next = cpr_answer(0, REPLY_ACK, NULL, 0);
+	}
+	if (next == CMD_FILETRANSFER) {
+		next = cpr_answer(0, REPLY_FTSTAT, ftstat, len);
+	} else {
+		printf(SUB_2 "file transfer did not start\n");
+		next = 0xff;
+	}
+	cpr_end(true);
+	return next;
+}
+
+static bool ftstat_of_wrong_length_is_dropped(void)
+{
+	return cpr_file_tx_answer_ftstat(7) == CMD_FILETRANSFER &&
+	       cpr_file_tx_answer_ftstat(6) == 0 &&
+	       cpr_file_tx_answer_ftstat(8) == 0;
 }
 
 /* The reply to the command before says nothing about one that never went out:
@@ -625,6 +702,8 @@ void run_cp_reply_tests(struct test *t)
 		  unsolicited_poll_reply_is_ignored(REPLY_COM));
 	TEST_CASE(t, "unsolicited_unknown_reply_is_ignored",
 		  unsolicited_poll_reply_is_ignored(0xAF));
+	TEST_CASE(t, "ftstat_of_wrong_length_is_dropped",
+		  ftstat_of_wrong_length_is_dropped());
 	TEST_CASE(t, "command_that_cannot_be_built_fails",
 		  command_that_cannot_be_built_fails());
 	TEST_CASE(t, "command_the_channel_refuses_fails",

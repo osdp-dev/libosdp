@@ -239,7 +239,7 @@ int osdp_file_cmd_stat_decode(struct osdp_pd *pd, uint8_t *buf, int len)
 		return -1;
 	}
 
-	if ((size_t)len < sizeof(struct osdp_cmd_file_stat)) {
+	if ((size_t)len != sizeof(struct osdp_cmd_file_stat)) {
 		LOG_ERR("Stat_Decode: invalid decode len:%d exp:%zu", len,
 			sizeof(struct osdp_cmd_file_stat));
 		return -1;
@@ -250,7 +250,6 @@ int osdp_file_cmd_stat_decode(struct osdp_pd *pd, uint8_t *buf, int len)
 	stat.delay = bread_u16_le(buf, &pos);
 	stat.status = bread_u16_le(buf, &pos);
 	stat.rx_size = bread_u16_le(buf, &pos);
-	assert(pos == len);
 
 	/* Collect control flags */
 	SET_FLAG_V(f, OSDP_FILE_TX_FLAG_EXCLUSIVE, !(stat.control & 0x01))
