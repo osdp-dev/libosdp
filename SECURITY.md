@@ -7,8 +7,22 @@ reports of any issue that may have security implications.
 ## Reporting a Vulnerability
 
 If you believe you have found a vulnerability, please follow responsible
-disclosure practices and email us at security@osdp.dev ([GPG][2]). We will
-acknowledge your report within 3 business days.
+disclosure practices and [report it privately on GitHub][4]. This is the
+preferred route: the report, the discussion and the fix stay together in one
+place that only you and the maintainers can see.
+
+If you do not use GitHub, send an encrypted email to security@osdp.dev instead.
+Put all the details in the encrypted part, and keep the subject line generic, as
+it is not encrypted. The [key file][2] holds more than one key; please encrypt to
+this one:
+
+```
+D8861B9C6B9C4284D980D6016804DFEE281234B2
+```
+
+Email is less convenient for both sides, but a report sent that way is treated
+with the same importance as any other. Either way, we will acknowledge your
+report within 3 business days.
 
 Once a maintainer has confirmed the issue, we ask that reporters honour a
 90-day embargo before disclosing it publicly. This window allows us to notify
@@ -22,10 +36,9 @@ addition to the `master` branch.
 
 | Version | Branch        | Supported          |
 | ------- | ------------- | ------------------ |
-| <= 2.0  | N/A           | :x:                |
-| 3.1.x   | release_3.1   | :white_check_mark: |
-| 3.2.x   | release_3.2   | :white_check_mark: |
-| latest  | master        | :white_check_mark: |
+| <= 3.1  | N/A           | :x:                |
+| 3.2.x   | release_v3.2  | :white_check_mark: |
+| 4.0.x   | master        | :white_check_mark: |
 
 ## Security Mailing List
 
@@ -47,3 +60,4 @@ after an issue has been disclosed publicly.
 [1]: https://github.com/osdp-dev/libosdp/releases
 [2]: https://github.com/sidcha.gpg
 [3]: https://github.com/osdp-dev/libosdp/security/advisories
+[4]: https://github.com/osdp-dev/libosdp/security/advisories/new
